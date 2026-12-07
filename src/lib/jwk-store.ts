@@ -103,7 +103,7 @@ export class JWKStore {
 
     assertIsSupportedAlg(jwk.alg);
 
-    if (jwk.alg === 'EdDSA' && 'crv' in jwk) {
+    if (ellipticCurveAlgs.includes(jwk.alg)) {
       assertIsExpectedCrv(jwk.alg, jwk.crv);
     }
 

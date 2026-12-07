@@ -344,6 +344,40 @@ describe('JWK Store', () => {
       );
     });
 
+    it.each([
+      ['ES256', 'P-384', 'test-es256-key.json', 'P-256'],
+      ['ES384', 'P-256', 'test-es256-key.json', 'P-384'],
+      ['ES512', 'P-256', 'test-es256-key.json', 'P-521'],
+      ['Ed25519', 'Ed448', 'test-ed25519-key.json', 'Ed25519'],
+    ])('throws when adding a key whose crv does not match the alg (alg = %s, crv = %s)', async (alg, crv, filename, expectedCrv) => {
+      const store = new JWKStore();
+
+      const testKey = getParsedKey(filename);
+      testKey.alg = alg;
+      testKey.crv = crv;
+
+      await expect(() => store.add(testKey)).rejects.toThrow(
+        `Invalid or unsupported crv option provided, supported values are: ${expectedCrv}`,
+      );
+      expect(store.toJSON()).toHaveLength(0);
+    });
+
+    it.each([
+      ['ES256', 'test-es256-key.json', 'P-256'],
+      ['EdDSA', 'test-eddsa-key.json', 'Ed25519'],
+      ['Ed25519', 'test-ed25519-key.json', 'Ed25519'],
+    ])('throws when adding an elliptic curve key without a crv (alg = %s)', async (_alg, filename, expectedCrv) => {
+      const store = new JWKStore();
+
+      const testKey = getParsedKey(filename);
+      delete testKey.crv;
+
+      await expect(() => store.add(testKey)).rejects.toThrow(
+        `Invalid or unsupported crv option provided, supported values are: ${expectedCrv}`,
+      );
+      expect(store.toJSON()).toHaveLength(0);
+    });
+
     it('adding a key will overwrite an existing key in the store bearing the same "kid"', async () => {
       const store = new JWKStore();
 
