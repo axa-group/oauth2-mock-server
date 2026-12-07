@@ -173,6 +173,17 @@ describe('JWK Store', () => {
       );
     });
 
+    it('throws when adding an EdDSA key with an explicitly undefined crv', async () => {
+      const store = new JWKStore();
+
+      const testKey = getParsedKey('test-eddsa-key.json');
+      testKey.crv = undefined;
+
+      await expect(() => store.add(testKey)).rejects.toThrow(
+        'Invalid or unsupported crv option provided, supported values are: Ed25519',
+      );
+    });
+
     it('adding a key will overwrite an existing key in the store bearing the same "kid"', async () => {
       const store = new JWKStore();
 
