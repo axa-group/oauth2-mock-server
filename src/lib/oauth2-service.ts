@@ -27,6 +27,7 @@ import { AssertionError } from 'node:assert';
 import { parse } from 'basic-auth';
 
 import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
+import { supportedAlgs } from './jwk-store.keys';
 import {
   assertIsString,
   assertIsStringOrUndefined,
@@ -77,6 +78,9 @@ const grantsIssuingIdToken = new Set([
   'password',
   'refresh_token',
 ]);
+
+// OpenID Connect Discovery requires RS256 to always be advertised.
+const mandatoryIdTokenSigningAlgorithm = 'RS256';
 
 const DEFAULT_ENDPOINTS: OAuth2Endpoints = Object.freeze({
   wellKnownDocument: '/.well-known/openid-configuration',
@@ -247,6 +251,20 @@ export class OAuth2Service extends EventEmitter {
     };
   };
 
+  private idTokenSigningAlgorithms(): string[] {
+    const storedAlgorithms = new Set<string>([
+      mandatoryIdTokenSigningAlgorithm,
+    ]);
+
+    for (const key of this.issuer.keys.toJSON()) {
+      storedAlgorithms.add(key.alg);
+    }
+
+    // Follow the registry order: the key store reorders its keys on every
+    // signature, which would otherwise make this list unstable.
+    return supportedAlgs.filter((alg) => storedAlgorithms.has(alg));
+  }
+
   private openidConfigurationHandler: RouteHandler = (req, res) => {
     assertIsString(this.issuer.url, 'Unknown issuer url.');
 
@@ -268,7 +286,7 @@ export class OAuth2Service extends EventEmitter {
       ],
       token_endpoint_auth_signing_alg_values_supported: ['RS256'],
       response_modes_supported: ['query'],
-      id_token_signing_alg_values_supported: ['RS256'],
+      id_token_signing_alg_values_supported: this.idTokenSigningAlgorithms(),
       revocation_endpoint: urlCombine(issuer, this.#endpoints.revoke),
       subject_types_supported: ['public'],
       end_session_endpoint: urlCombine(issuer, this.#endpoints.endSession),

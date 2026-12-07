@@ -153,3 +153,108 @@ describe.each([
     expect(other.body).toEqual(original.body);
   });
 });
+
+describe('OpenID configuration id_token_signing_alg_values_supported', () => {
+  let issuer: OAuth2Issuer;
+  let service: OAuth2Service;
+
+  beforeEach(() => {
+    issuer = new OAuth2Issuer();
+    issuer.url = 'http://internal-provider:8080';
+    service = new OAuth2Service(issuer);
+  });
+
+  async function fetchSigningAlgorithms(): Promise<unknown> {
+    const res = await request(service.requestHandler)
+      .get('/.well-known/openid-configuration')
+      .expect(200);
+
+    return res.body.id_token_signing_alg_values_supported;
+  }
+
+  it('advertises RS256 when the key store is empty', async () => {
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+  });
+
+  it('advertises RS256 once when it is the only signing key', async () => {
+    await issuer.keys.generate('RS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+  });
+
+  it.each(['PS512', 'ES384', 'EdDSA'])(
+    'advertises RS256 alongside %s when it is the only signing key',
+    async (alg) => {
+      await issuer.keys.generate(alg);
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256', alg]);
+    },
+  );
+
+  it('advertises each distinct algorithm of the key store once', async () => {
+    await issuer.keys.generate('ES384');
+    await issuer.keys.generate('EdDSA');
+    await issuer.keys.generate('ES384');
+
+    expect(await fetchSigningAlgorithms()).toEqual([
+      'RS256',
+      'ES384',
+      'EdDSA',
+    ]);
+  });
+
+  it('advertises RS256 first even when it is not the first key', async () => {
+    await issuer.keys.generate('ES256');
+    await issuer.keys.generate('RS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+  });
+
+  it('reflects keys added after the service was created', async () => {
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+
+    await issuer.keys.generate('ES256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+  });
+
+  it('advertises the algorithms in a stable order, regardless of key rotation', async () => {
+    await issuer.keys.generate('ES256');
+    await issuer.keys.generate('PS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'PS256', 'ES256']);
+
+    await issuer.buildToken();
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'PS256', 'ES256']);
+  });
+
+  it('isolates the advertised algorithms from listener mutations', async () => {
+    const otherService = new OAuth2Service(issuer);
+
+    service.once(
+      'beforeWellKnownOpenIdConfiguration',
+      (response: MutableResponse) => {
+        const body = response.body as Record<string, unknown>;
+        const algorithms = body[
+          'id_token_signing_alg_values_supported'
+        ] as string[];
+        algorithms.push('custom-test-alg');
+      },
+    );
+
+    expect(await fetchSigningAlgorithms()).toEqual([
+      'RS256',
+      'custom-test-alg',
+    ]);
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+
+    const other = await request(otherService.requestHandler)
+      .get('/.well-known/openid-configuration')
+      .expect(200);
+    expect(other.body.id_token_signing_alg_values_supported).toEqual([
+      'RS256',
+    ]);
+  });
+});
