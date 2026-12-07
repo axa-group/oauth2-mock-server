@@ -231,23 +231,26 @@ class KeyRotator {
   #keys: JWK[] = [];
 
   add(key: JWK): void {
-    const pos = this.findNext(key.kid);
+    const existingKey = this.findNext(key.kid);
 
-    if (pos > -1) {
-      this.#keys.splice(pos, 1);
+    if (existingKey !== undefined) {
+      this.remove(existingKey);
     }
 
     this.#keys.push(key);
   }
 
   next(kid?: string): JWK | undefined {
-    const i = this.findNext(kid);
+    const key = this.findNext(kid);
 
-    if (i === -1) {
+    if (key === undefined) {
       return undefined;
     }
 
-    return this.moveToTheEnd(i);
+    this.remove(key);
+    this.#keys.push(key);
+
+    return key;
   }
 
   toJSON(includePrivateFields: boolean): JWK[] {
@@ -265,27 +268,15 @@ class KeyRotator {
     return keys;
   }
 
-  private findNext(kid?: string): number {
-    if (this.#keys.length === 0) {
-      return -1;
-    }
-
+  private findNext(kid?: string): JWK | undefined {
     if (kid === undefined) {
-      return 0;
+      return this.#keys[0];
     }
 
-    return this.#keys.findIndex((x) => x.kid === kid);
+    return this.#keys.find((x) => x.kid === kid);
   }
 
-  private moveToTheEnd(i: number): JWK {
-    const [key] = this.#keys.splice(i, 1);
-
-    if (key === undefined) {
-      throw new Error('Unexpected error. key is supposed to exist');
-    }
-
-    this.#keys.push(key);
-
-    return key;
+  private remove(key: JWK): void {
+    this.#keys = this.#keys.filter((x) => x !== key);
   }
 }
