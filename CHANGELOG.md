@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [9.4.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.3.0...v9.4.0) — 2026-12-10
+
+### Added
+
+- Support the post-quantum ML-DSA algorithm family (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, FIPS 204). Requires Node.js 24 or later.
+- Teach `JWKStore.generate()` to accept a `modulusLength` option (any even integer of at least 2048) for RSA based algorithms
+
+### Changed
+
+- Update dependencies
+
+### Fixed
+
+- `id_token_signing_alg_values_supported` in the OpenID discovery document now lists the algorithms of the keys in the key store, instead of only advertising `RS256` (`RS256` is always advertised, as required by OpenID Connect Discovery)
+- `JWKStore.generate()` now validates the `crv` option against the algorithm: the matching curve is accepted (`P-256`, `P-384` and `P-521` for `ES256`, `ES384` and `ES512`; `Ed25519` for `EdDSA` and `Ed25519`), a mismatching curve is rejected, and a `crv` provided for an algorithm not relying on an elliptic curve (RSA, ML-DSA) is rejected instead of being silently ignored
+- `JWKStore.add()` now validates the `crv` of every elliptic curve based key (`ES256`, `ES384`, `ES512`, `EdDSA` and `Ed25519`) against its algorithm, and rejects a key lacking a `crv`, with the same error as `JWKStore.generate()` (previously, only `EdDSA` keys were checked, the others failing with a less helpful WebCrypto error)
+
 ## [9.3.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.2.0...v9.3.0) — 2026-10-07
 
 ### Changed
