@@ -119,9 +119,10 @@ Tests are the **behavioural contract** of this library and are more critical tha
 
 - Test files live in `test/` and mirror the `src/lib/` path (e.g., `src/lib/foo.ts` → `test/foo.test.ts`).
 - Reuse shared utilities — do not reinvent them:
-  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`
+  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
   - `test/lib/cli-fake-runner.ts`: `exec(args)` — runs `cli()` with captured stdout/stderr; use in CLI tests
-  - `test/keys/index.ts`: `getParsedKey(filename)` loader for the JSON key fixture files in the same directory (`test-rs256-key.json`, `test-es256-key.json`, `test-eddsa-key.json`)
+  - `test/keys/index.ts`: `getParsedKey(filename)` loader for the JSON key fixture files in the same directory (`test-rs256-key.json`, `test-es256-key.json`, `test-eddsa-key.json`, `test-ed25519-key.json`, `test-mldsa65-key.json`)
+- **Runtime-dependent algorithms (ML-DSA).** Node.js 22 WebCrypto lacks ML-DSA; Node.js 24+ supports it, and CI runs the suite on both. Compute `const isMlDsaSupported = await isMlDsaSupportedByRuntime();` at the top of the test file. Gate the supported path with `describe.runIf(isMlDsaSupported)` and assert the rejection under `describe.skipIf(isMlDsaSupported)`. Keep runtime detection out of `src/`.
 - The Vitest setup file (`test/lib/_vitest-setup.ts`) promotes unhandled rejections to thrown errors — async tests must handle all promise rejections.
 - **Do not modify `test/integration/`** — it tests the published package and runs separately.
 

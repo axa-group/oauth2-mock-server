@@ -6,6 +6,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Events, OAuth2Issuer, OAuth2Service } from '../src';
 import type { MutableResponse } from '../src';
 
+import {
+  isMlDsaSupportedByRuntime,
+  mlDsaUnsupportedError,
+} from './lib/test_helpers';
+
+const isMlDsaSupported = await isMlDsaSupportedByRuntime();
+
 describe('OpenID configuration event', () => {
   it('exports the discovery event name', () => {
     expect(Events.BeforeWellKnownOpenIdConfiguration).toBe(
@@ -272,4 +279,27 @@ describe('OpenID configuration id_token_signing_alg_values_supported', () => {
       .expect(200);
     expect(jwks.body.keys).toHaveLength(1);
   });
+
+  it.runIf(isMlDsaSupported)(
+    'advertises ML-DSA alongside classical algorithms (hybrid key store)',
+    async () => {
+      await issuer.keys.generate('RS256');
+      await issuer.keys.generate('ML-DSA-65');
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ML-DSA-65']);
+    },
+  );
+
+  it.skipIf(isMlDsaSupported)(
+    'does not advertise ML-DSA when the runtime cannot generate it',
+    async () => {
+      await issuer.keys.generate('RS256');
+
+      await expect(() => issuer.keys.generate('ML-DSA-65')).rejects.toThrow(
+        mlDsaUnsupportedError,
+      );
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+    },
+  );
 });

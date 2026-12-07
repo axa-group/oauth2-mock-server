@@ -78,6 +78,27 @@ describe('privateToPublicKeyTransformer', () => {
       kid: privateKey.kid,
     });
   });
+
+  it.each([
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
+  ])('strips private fields from an AKP key (alg = %s)', (alg: string) => {
+    const privateKey = { ...getParsedKey('test-mldsa65-key.json'), alg } as JWK;
+
+    expect(privateKey).toHaveProperty('priv');
+
+    const publicKey = privateToPublicKeyTransformer(privateKey);
+
+    expect(publicKey).not.toHaveProperty('priv');
+
+    expect(publicKey).toMatchObject({
+      kty: 'AKP',
+      alg,
+      kid: privateKey.kid,
+      pub: privateKey.pub,
+    });
+  });
 });
 
 describe('rsaAlgs', () => {
@@ -95,6 +116,9 @@ describe('rsaAlgs', () => {
     'ES256',
     'EdDSA',
     'Ed25519',
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
   ])('does not list non RSA algorithms (alg = %s)', (alg: string) => {
     expect(rsaAlgs).not.toContain(alg);
   });
@@ -132,6 +156,17 @@ describe('getAlgCurve', () => {
     'PS512',
     'dunno',
   ])('returns undefined for an algorithm not relying on an elliptic curve (alg = %s)', (alg: string) => {
+    expect(getAlgCurve(alg)).toBeUndefined();
+  });
+});
+
+describe('ML-DSA algorithms', () => {
+  it.each([
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
+  ])('are not considered as elliptic curve based (alg = %s)', (alg: string) => {
+    expect(ellipticCurveAlgs).not.toContain(alg);
     expect(getAlgCurve(alg)).toBeUndefined();
   });
 });

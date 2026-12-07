@@ -49,6 +49,15 @@ const EddsaPrivateFieldsRemover: JwkTransformer = (jwk) => {
   return x;
 };
 
+// eslint-disable-next-line func-style
+const AkpPrivateFieldsRemover: JwkTransformer = (jwk) => {
+  const x = { ...jwk };
+
+  delete x.priv;
+
+  return x;
+};
+
 const privateToPublicTransformerMap: Record<string, JwkTransformer> = {
   // RSASSA-PKCS1-v1_5
   RS256: RsaPrivateFieldsRemover,
@@ -68,6 +77,11 @@ const privateToPublicTransformerMap: Record<string, JwkTransformer> = {
   // Edwards-curve DSA
   EdDSA: EddsaPrivateFieldsRemover,
   Ed25519: EddsaPrivateFieldsRemover,
+
+  // ML-DSA (post-quantum, FIPS 204). Requires runtime WebCrypto support.
+  'ML-DSA-44': AkpPrivateFieldsRemover,
+  'ML-DSA-65': AkpPrivateFieldsRemover,
+  'ML-DSA-87': AkpPrivateFieldsRemover,
 };
 
 export const supportedAlgs: string[] = Object.keys(

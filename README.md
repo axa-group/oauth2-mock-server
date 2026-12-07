@@ -313,12 +313,22 @@ oAuth2Service.addRoute('POST', '/api/v2/clients', (req, res) => {
 
 ### Supported JWK formats
 
-| Crypto scheme     | `kty` | `alg`               |
-| ----------------- | ----- | ------------------- |
-| RSASSA-PKCS1-v1_5 | RSA   | RS256, RS384, RS512 |
-| RSASSA-PSS        | RSA   | PS256, PS384, PS512 |
-| ECDSA             | EC    | ES256, ES384, ES512 |
-| EdDSA             | OKP   | EdDSA, Ed25519      |
+| Crypto scheme                   | `kty` | `alg`                           |
+| ------------------------------- | ----- | ------------------------------- |
+| RSASSA-PKCS1-v1_5               | RSA   | RS256, RS384, RS512             |
+| RSASSA-PSS                      | RSA   | PS256, PS384, PS512             |
+| ECDSA                           | EC    | ES256, ES384, ES512             |
+| EdDSA                           | OKP   | EdDSA, Ed25519                  |
+| ML-DSA (post-quantum, FIPS 204) | AKP   | ML-DSA-44, ML-DSA-65, ML-DSA-87 |
+
+> **Post-quantum (ML-DSA) keys** rely on the runtime's WebCrypto implementation and require Node.js 24 or later.
+> On Node.js 22, generating or adding an ML-DSA key is rejected with a `NotSupportedError`.
+> ML-DSA keys can be mixed with classical keys in the same store;
+> every distinct algorithm is advertised in `id_token_signing_alg_values_supported`, alongside the mandatory `RS256`.
+> Keys are used in turn when signing: tokens issued by the HTTP endpoints, and by `issuer.buildToken()` called without a `kid`, alternate between them.
+>
+> **Only mix ML-DSA and classical keys when every party verifying the tokens supports ML-DSA**
+> (otherwise, pass `kid` to `issuer.buildToken()` to choose the signing key).
 
 ## Security
 

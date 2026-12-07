@@ -4,7 +4,9 @@ import { OAuth2Issuer } from '../src';
 import type { JwtTransform, MutableToken } from '../src/lib/types';
 
 import { getParsedKey } from './keys';
-import { verifyTokenWithKey } from './lib/test_helpers';
+import { isMlDsaSupportedByRuntime, mlDsaUnsupportedError, verifyTokenWithKey } from './lib/test_helpers';
+
+const isMlDsaSupported = await isMlDsaSupportedByRuntime();
 
 describe('OAuth 2 issuer', () => {
   describe('URL handling', () => {
@@ -84,6 +86,55 @@ describe('OAuth 2 issuer', () => {
     const decoded = await verifyTokenWithKey(sizedIssuer, token, 'sized-key');
 
     expect(decoded.protectedHeader).toEqual({ alg, typ: 'JWT', kid: 'sized-key' });
+  });
+
+  it.runIf(isMlDsaSupported).each([
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
+  ])('should be able to build tokens signed with a generated post-quantum key (alg = %s)', async (alg: string) => {
+    const pqIssuer = new OAuth2Issuer();
+    pqIssuer.url = 'https://issuer.example.com';
+    await pqIssuer.keys.generate(alg, { kid: 'pq-key' });
+
+    const token = await pqIssuer.buildToken({ kid: 'pq-key', scopesOrTransform: 'urn:scope' });
+    const decoded = await verifyTokenWithKey(pqIssuer, token, 'pq-key');
+
+    expect(decoded.protectedHeader).toEqual({ alg, typ: 'JWT', kid: 'pq-key' });
+    expect(decoded.payload).toMatchObject({ iss: pqIssuer.url, scope: 'urn:scope' });
+  });
+
+  it.runIf(isMlDsaSupported)('should be able to build tokens signed with an imported ML-DSA key', async () => {
+    const pqIssuer = new OAuth2Issuer();
+    pqIssuer.url = 'https://issuer.example.com';
+    await pqIssuer.keys.add(getParsedKey('test-mldsa65-key.json'));
+
+    const token = await pqIssuer.buildToken({ kid: 'test-mldsa65-key' });
+    const decoded = await verifyTokenWithKey(pqIssuer, token, 'test-mldsa65-key');
+
+    expect(decoded.protectedHeader).toEqual({ alg: 'ML-DSA-65', typ: 'JWT', kid: 'test-mldsa65-key' });
+  });
+
+  describe.skipIf(isMlDsaSupported)('when ML-DSA is not supported by the runtime', () => {
+    it.each([
+      'ML-DSA-44',
+      'ML-DSA-65',
+      'ML-DSA-87',
+    ])('cannot build tokens signed with a generated post-quantum key (alg = %s)', async (alg: string) => {
+      const pqIssuer = new OAuth2Issuer();
+      pqIssuer.url = 'https://issuer.example.com';
+
+      await expect(() => pqIssuer.keys.generate(alg, { kid: 'pq-key' })).rejects.toThrow(mlDsaUnsupportedError);
+      await expect(() => pqIssuer.buildToken({ kid: 'pq-key' })).rejects.toThrow('Cannot build token: Unknown key.');
+    });
+
+    it('cannot build tokens signed with an imported ML-DSA key', async () => {
+      const pqIssuer = new OAuth2Issuer();
+      pqIssuer.url = 'https://issuer.example.com';
+
+      await expect(() => pqIssuer.keys.add(getParsedKey('test-mldsa65-key.json'))).rejects.toThrow(mlDsaUnsupportedError);
+      await expect(() => pqIssuer.buildToken({ kid: 'test-mldsa65-key' })).rejects.toThrow('Cannot build token: Unknown key.');
+    });
   });
 
   it.each([

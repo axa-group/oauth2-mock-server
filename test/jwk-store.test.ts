@@ -3,9 +3,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 
 import { JWKStore, type JWK } from '../src';
-import { privateToPublicKeyTransformer, rsaAlgs } from '../src/lib/jwk-store.keys';
+import { privateToPublicKeyTransformer, rsaAlgs, supportedAlgs } from '../src/lib/jwk-store.keys';
 
 import { getParsedKey } from './keys';
+import { isMlDsaSupportedByRuntime, mlDsaUnsupportedError } from './lib/test_helpers';
+
+const isMlDsaSupported = await isMlDsaSupportedByRuntime();
 
 function rsaModulusBitLength(jwk: JWK): number {
   expect(typeof jwk.n).toBe('string');
@@ -510,6 +513,92 @@ describe('JWK Store', () => {
 
       fields.forEach(prop => {
         expect(key).not.toHaveProperty(prop);
+      });
+    });
+  });
+
+  describe('ML-DSA (post-quantum)', () => {
+    const mlDsaAlgs = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'];
+
+    it('advertises ML-DSA algorithms as supported', () => {
+      for (const alg of mlDsaAlgs) {
+        expect(supportedAlgs).toContain(alg);
+      }
+    });
+
+    it('throws when providing a modulus length for an ML-DSA alg', async () => {
+      const store = new JWKStore();
+
+      await expect(() => store.generate('ML-DSA-65', { modulusLength: 2048 })).rejects.toThrow(
+        'The modulusLength option is only supported for RSA based algorithms',
+      );
+    });
+
+    it('throws when providing a crv for an ML-DSA alg', async () => {
+      const store = new JWKStore();
+
+      await expect(() => store.generate('ML-DSA-65', { crv: 'Ed25519' })).rejects.toThrow(
+        'The crv option is only supported for elliptic curve based algorithms (ES256, ES384, ES512, EdDSA, Ed25519)',
+      );
+    });
+
+    describe.runIf(isMlDsaSupported)('when supported by the runtime', () => {
+      it.each(mlDsaAlgs)('should be able to generate a new ML-DSA based key (alg = %s)', async (alg: string) => {
+        const store = new JWKStore();
+        const key = await store.generate(alg);
+
+        expect(key).toMatchObject({
+          alg,
+          kty: 'AKP',
+          kid: expect.stringMatching(/^[\w-]+$/),
+          pub: expect.any(String),
+          priv: expect.any(String),
+        });
+      });
+
+      it('should be able to add an ML-DSA key to the store', async () => {
+        const store = new JWKStore();
+        const testKey = getParsedKey('test-mldsa65-key.json');
+
+        const key = await store.add(testKey);
+
+        expect(key).toMatchObject({ kty: 'AKP', alg: 'ML-DSA-65', kid: testKey.kid });
+        expect(store.get('test-mldsa65-key')).toBe(key);
+      });
+
+      it('throws when serialized AKP key is public', async () => {
+        const store = new JWKStore();
+        const testKey = getParsedKey('test-mldsa65-key.json');
+
+        delete testKey.priv;
+
+        await expect(() => store.add(testKey)).rejects.toThrow('Invalid JWK type. No "private" key related data has been found.');
+      });
+
+      it('properly removes private fields from key when requesting it (kty = AKP)', async () => {
+        const store = new JWKStore();
+        await store.add(getParsedKey('test-mldsa65-key.json'));
+
+        const [key] = store.toJSON(false);
+
+        expect(key).toHaveProperty('pub');
+        expect(key).not.toHaveProperty('priv');
+      });
+    });
+
+    describe.skipIf(isMlDsaSupported)('when not supported by the runtime', () => {
+      it.each(mlDsaAlgs)('throws when generating a new ML-DSA based key (alg = %s)', async (alg: string) => {
+        const store = new JWKStore();
+
+        await expect(() => store.generate(alg)).rejects.toThrow(mlDsaUnsupportedError);
+        expect(store.toJSON()).toHaveLength(0);
+      });
+
+      it('throws when adding an ML-DSA key to the store', async () => {
+        const store = new JWKStore();
+
+        await expect(() => store.add(getParsedKey('test-mldsa65-key.json'))).rejects.toThrow(mlDsaUnsupportedError);
+        expect(store.toJSON()).toHaveLength(0);
       });
     });
   });
