@@ -53,6 +53,10 @@ let server = new OAuth2Server();
 // Generate a new RSA key and add it to the keystore
 await server.issuer.keys.generate('RS256');
 
+// RSA keys are 2048-bit by default. A larger modulus can be requested
+// (any even number of bits, from 2048 upwards)
+// await server.issuer.keys.generate('PS256', { modulusLength: 3072 });
+
 // Start the server
 await server.start(8080, 'localhost');
 console.log('Issuer URL:', server.issuer.url); // -> http://localhost:8080
@@ -75,6 +79,8 @@ await server.issuer.keys.add({
   // ...
 });
 ```
+
+RSA keys whose modulus is shorter than 2048 bits are rejected when added.
 
 JSON Web Tokens (JWT) can also be built programmatically:
 

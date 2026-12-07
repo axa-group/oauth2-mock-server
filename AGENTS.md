@@ -10,23 +10,23 @@ This file contains instructions for AI coding agents working in this repository.
 
 ### Module map
 
-| File                                      | Role                                                                                                                                                |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`                            | Public barrel — all library exports originate here                                                                                                  |
-| `src/oauth2-mock-server.ts`               | Binary shim — calls `cli()` from `src/cli.ts` with `process.argv.slice(2)`; contains no logic                                                       |
-| `src/cli.ts`                              | CLI logic — `cli(args)` parses argv and starts the server; also exports `readJsonFromFile()` and `shift()`; not part of the public API              |
-| `src/lib/http-server.ts`                  | `HttpServer` — restartable wrapper around `node:http`/`node:https`                                                                                  |
-| `src/lib/jwk-store.ts`                    | `JWKStore` — manages JWK key pairs; uses `jose` for key generation/export                                                                           |
-| `src/lib/jwk-store.keys.ts`               | JWK algorithm registry: `supportedAlgs` list and `privateToPublicKeyTransformer`; used by `JWKStore` and test helpers — not exported publicly       |
-| `src/lib/oauth2-issuer.ts`                | `OAuth2Issuer` — holds the issuer URL + key store; signs JWTs with `jose` (`SignJWT`)                                                               |
-| `src/lib/oauth2-service.ts`               | `OAuth2Service` — HTTP request handler; owns all OAuth2/OIDC endpoint logic; composes `OAuth2Issuer`                                                |
-| `src/lib/oauth2-service.http.ts`          | HTTP plumbing for `OAuth2Service`: body/query-param parsing, route matching — not exported publicly                                                 |
-| `src/lib/oauth2-service.pkce.ts`          | PKCE utilities: `isValidPkceCodeVerifier`, `createPKCEVerifier`, `createPKCECodeChallenge` — not exported publicly                                  |
-| `src/lib/oauth2-service.jwt-assertion.ts` | JWT Bearer assertion parsing: `parseJwtBearerAssertionPayload` — decodes the payload segment without verifying the signature; not exported publicly |
-| `src/lib/oauth2-server.ts`                | `OAuth2Server` — convenience façade; combines `HttpServer` + `OAuth2Service` + `OAuth2Issuer`                                                       |
-| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAddressInfo`, `assertIsPlainObject` — not exported publicly     |
-| `src/lib/types.ts`                        | Public types and interfaces (exported via barrel)                                                                                                   |
-| `src/lib/types-internals.ts`              | Internal types (`JWKWithKid`, `AugmentedRequest`, `RouteHandler`, `InternalEvents`, `supportedPkceAlgorithms`) — **not** re-exported                |
+| File                                      | Role                                                                                                                                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/index.ts`                            | Public barrel — all library exports originate here                                                                                                                                                           |
+| `src/oauth2-mock-server.ts`               | Binary shim — calls `cli()` from `src/cli.ts` with `process.argv.slice(2)`; contains no logic                                                                                                                |
+| `src/cli.ts`                              | CLI logic — `cli(args)` parses argv and starts the server; also exports `readJsonFromFile()` and `shift()`; not part of the public API                                                                       |
+| `src/lib/http-server.ts`                  | `HttpServer` — restartable wrapper around `node:http`/`node:https`                                                                                                                                           |
+| `src/lib/jwk-store.ts`                    | `JWKStore` — manages JWK key pairs; uses `jose` for key generation/export                                                                                                                                    |
+| `src/lib/jwk-store.keys.ts`               | JWK algorithm registry: `supportedAlgs`, `rsaAlgs` and `ellipticCurveAlgs` lists, `getAlgCurve` (alg → crv) and `privateToPublicKeyTransformer`; used by `JWKStore` and test helpers — not exported publicly |
+| `src/lib/oauth2-issuer.ts`                | `OAuth2Issuer` — holds the issuer URL + key store; signs JWTs with `jose` (`SignJWT`)                                                                                                                        |
+| `src/lib/oauth2-service.ts`               | `OAuth2Service` — HTTP request handler; owns all OAuth2/OIDC endpoint logic; composes `OAuth2Issuer`                                                                                                         |
+| `src/lib/oauth2-service.http.ts`          | HTTP plumbing for `OAuth2Service`: body/query-param parsing, route matching — not exported publicly                                                                                                          |
+| `src/lib/oauth2-service.pkce.ts`          | PKCE utilities: `isValidPkceCodeVerifier`, `createPKCEVerifier`, `createPKCECodeChallenge` — not exported publicly                                                                                           |
+| `src/lib/oauth2-service.jwt-assertion.ts` | JWT Bearer assertion parsing: `parseJwtBearerAssertionPayload` — decodes the payload segment without verifying the signature; not exported publicly                                                          |
+| `src/lib/oauth2-server.ts`                | `OAuth2Server` — convenience façade; combines `HttpServer` + `OAuth2Service` + `OAuth2Issuer`                                                                                                                |
+| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAddressInfo`, `assertIsPlainObject` — not exported publicly                                                              |
+| `src/lib/types.ts`                        | Public types and interfaces (exported via barrel)                                                                                                                                                            |
+| `src/lib/types-internals.ts`              | Internal types (`JWKWithKid`, `AugmentedRequest`, `RouteHandler`, `InternalEvents`, `supportedPkceAlgorithms`) — **not** re-exported                                                                         |
 
 **Key dependency**: `jose` (async, Promise-based API) is used for all JWK generation, JWT signing, and key import/export.
 

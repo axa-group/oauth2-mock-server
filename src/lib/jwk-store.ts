@@ -18,11 +18,19 @@
  * @module lib/jwk-store
  */
 
+import type { webcrypto } from 'node:crypto';
+
 import type { GenerateKeyPairOptions } from 'jose';
 import { exportJWK, importJWK, generateKeyPair } from 'jose';
 
 import type { JWK } from './types';
-import { privateToPublicKeyTransformer, supportedAlgs } from './jwk-store.keys';
+import {
+  ellipticCurveAlgs,
+  getAlgCurve,
+  privateToPublicKeyTransformer,
+  rsaAlgs,
+  supportedAlgs,
+} from './jwk-store.keys';
 import { assertIsJwtWithKid } from './assertions';
 
 /**
@@ -43,28 +51,31 @@ export class JWKStore {
    * @param alg The selected algorithm.
    * @param opts The options.
    * @param opts.kid The key identifier to use.
-   * @param opts.crv The OKP "crv" to be used for "EdDSA" algorithm.
+   * @param opts.crv The elliptic curve, for elliptic curve based algorithms
+   *        only. When provided, it must match the curve of the algorithm:
+   *        "P-256" (ES256), "P-384" (ES384), "P-521" (ES512) or
+   *        "Ed25519" (EdDSA, Ed25519).
+   * @param opts.modulusLength The RSA modulus length in bits, for RSA based
+   *        algorithms only. Must be an even integer of at least 2048
+   *        (default: 2048).
    * @returns The promise for the generated key.
    */
   async generate(
     alg: string,
-    opts?: { kid?: string; crv?: string },
+    opts?: { kid?: string; crv?: string; modulusLength?: number },
   ): Promise<JWK> {
     assertIsSupportedAlg(alg);
+    assertIsValidCrvOption(alg, opts?.crv);
+    assertIsValidModulusLengthOption(alg, opts?.modulusLength);
 
-    const generateOpts: GenerateKeyPairOptions =
-      opts?.crv !== undefined ? { crv: opts.crv } : {};
+    const generateOpts: GenerateKeyPairOptions = { extractable: true };
 
-    generateOpts.extractable = true;
+    if (opts?.crv !== undefined) {
+      generateOpts.crv = opts.crv;
+    }
 
-    if (
-      alg === 'EdDSA' &&
-      generateOpts.crv !== undefined &&
-      generateOpts.crv !== 'Ed25519'
-    ) {
-      throw new Error(
-        'Invalid or unsupported crv option provided, supported values are: Ed25519',
-      );
+    if (opts?.modulusLength !== undefined) {
+      generateOpts.modulusLength = opts.modulusLength;
     }
 
     const pair = await generateKeyPair(alg, generateOpts);
@@ -92,10 +103,8 @@ export class JWKStore {
 
     assertIsSupportedAlg(jwk.alg);
 
-    if (jwk.alg === 'EdDSA' && 'crv' in jwk && jwk.crv !== 'Ed25519') {
-      throw new Error(
-        'Invalid or unsupported crv option provided, supported values are: Ed25519',
-      );
+    if (jwk.alg === 'EdDSA' && 'crv' in jwk) {
+      assertIsExpectedCrv(jwk.alg, jwk.crv);
     }
 
     const privateKey = await importJWK(jwk, jwk.alg, { extractable: false });
@@ -105,6 +114,8 @@ export class JWKStore {
         `Invalid JWK type. No "private" key related data has been found.`,
       );
     }
+
+    assertIsLargeEnoughRsaKey(jwk.alg, privateKey);
 
     this.#keyRotator.add(jwk);
 
@@ -137,6 +148,83 @@ function assertIsSupportedAlg(alg: string): void {
   if (!supportedAlgs.includes(alg)) {
     throw new Error(`Unsupported JWK "alg" value ("${alg}")`);
   }
+}
+
+const minimumRsaModulusLength = 2048;
+
+function assertIsLargeEnoughRsaKey(
+  alg: string,
+  key: webcrypto.CryptoKey,
+): void {
+  if (!rsaAlgs.includes(alg)) {
+    return;
+  }
+
+  const algorithm = key.algorithm as webcrypto.RsaHashedKeyAlgorithm;
+
+  if (algorithm.modulusLength < minimumRsaModulusLength) {
+    throw new Error(
+      `Invalid RSA key, a modulus length of at least ${String(minimumRsaModulusLength)} bits is required (got ${String(algorithm.modulusLength)} bits)`,
+    );
+  }
+}
+
+function assertIsExpectedCrv(alg: string, crv: unknown): void {
+  const expectedCrv = getAlgCurve(alg);
+
+  if (crv !== expectedCrv) {
+    throw new Error(
+      `Invalid or unsupported crv option provided, supported values are: ${String(expectedCrv)}`,
+    );
+  }
+}
+
+function assertIsValidCrvOption(alg: string, crv: string | undefined): void {
+  if (crv === undefined) {
+    return;
+  }
+
+  if (!ellipticCurveAlgs.includes(alg)) {
+    throw new Error(
+      `The crv option is only supported for elliptic curve based algorithms (${ellipticCurveAlgs.join(', ')})`,
+    );
+  }
+
+  assertIsExpectedCrv(alg, crv);
+}
+
+function assertIsValidModulusLengthOption(
+  alg: string,
+  modulusLength: number | undefined,
+): void {
+  if (modulusLength === undefined) {
+    return;
+  }
+
+  if (!rsaAlgs.includes(alg)) {
+    throw new Error(
+      `The modulusLength option is only supported for RSA based algorithms (${rsaAlgs.join(', ')})`,
+    );
+  }
+
+  if (!isValidRsaModulusLength(modulusLength)) {
+    throw new Error(
+      `Invalid modulusLength option provided, an even integer of at least ${String(minimumRsaModulusLength)} is required`,
+    );
+  }
+}
+
+function isValidRsaModulusLength(modulusLength: number): boolean {
+  if (!Number.isInteger(modulusLength)) {
+    return false;
+  }
+
+  if (modulusLength < minimumRsaModulusLength) {
+    return false;
+  }
+
+  // OpenSSL silently generates a one bit shorter modulus for odd lengths
+  return modulusLength % 2 === 0;
 }
 
 class KeyRotator {

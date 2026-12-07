@@ -74,6 +74,37 @@ export const supportedAlgs: string[] = Object.keys(
   privateToPublicTransformerMap,
 );
 
+function isRsaAlg(alg: string): boolean {
+  return privateToPublicTransformerMap[alg] === RsaPrivateFieldsRemover;
+}
+
+/**
+ * The supported algorithms relying on an RSA key.
+ */
+export const rsaAlgs: string[] = supportedAlgs.filter(isRsaAlg);
+
+const curveByAlg: Record<string, string> = {
+  ES256: 'P-256',
+  ES384: 'P-384',
+  ES512: 'P-521',
+  EdDSA: 'Ed25519',
+  Ed25519: 'Ed25519',
+};
+
+/**
+ * The supported algorithms relying on an elliptic curve.
+ */
+export const ellipticCurveAlgs: string[] = Object.keys(curveByAlg);
+
+/**
+ * Gets the elliptic curve ("crv") an algorithm relies on.
+ * @param alg The algorithm.
+ * @returns The curve name, or `undefined` when the algorithm does not rely on an elliptic curve.
+ */
+export function getAlgCurve(alg: string): string | undefined {
+  return curveByAlg[alg];
+}
+
 /**
  * Transforms a private JSON web key into a public one by removing the private fields.
  * @param privateKey The private JSON web key to transform.

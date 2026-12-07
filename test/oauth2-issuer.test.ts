@@ -73,6 +73,20 @@ describe('OAuth 2 issuer', () => {
   });
 
   it.each([
+    ['RS256', 3072],
+    ['PS512', 4096],
+  ])('should be able to build tokens signed with a generated RSA key of a given modulus length (alg = %s, modulusLength = %i)', async (alg: string, modulusLength: number) => {
+    const sizedIssuer = new OAuth2Issuer();
+    sizedIssuer.url = 'https://issuer.example.com';
+    await sizedIssuer.keys.generate(alg, { kid: 'sized-key', modulusLength });
+
+    const token = await sizedIssuer.buildToken({ kid: 'sized-key' });
+    const decoded = await verifyTokenWithKey(sizedIssuer, token, 'sized-key');
+
+    expect(decoded.protectedHeader).toEqual({ alg, typ: 'JWT', kid: 'sized-key' });
+  });
+
+  it.each([
     ['test-rs256-key', "RS256"],
     ['test-es256-key', "ES256"],
     ['test-eddsa-key', "EdDSA"],
