@@ -50,6 +50,8 @@ export class JWKStore {
     alg: string,
     opts?: { kid?: string; crv?: string },
   ): Promise<JWK> {
+    assertIsSupportedAlg(alg);
+
     const generateOpts: GenerateKeyPairOptions =
       opts?.crv !== undefined ? { crv: opts.crv } : {};
 
@@ -88,9 +90,7 @@ export class JWKStore {
       throw new Error('Unspecified JWK "alg" property');
     }
 
-    if (!supportedAlgs.includes(jwk.alg)) {
-      throw new Error(`Unsupported JWK "alg" value ("${jwk.alg}")`);
-    }
+    assertIsSupportedAlg(jwk.alg);
 
     if (jwk.alg === 'EdDSA' && 'crv' in jwk && jwk.crv !== 'Ed25519') {
       throw new Error(
@@ -130,6 +130,12 @@ export class JWKStore {
    */
   toJSON(includePrivateFields = false): JWK[] {
     return this.#keyRotator.toJSON(includePrivateFields);
+  }
+}
+
+function assertIsSupportedAlg(alg: string): void {
+  if (!supportedAlgs.includes(alg)) {
+    throw new Error(`Unsupported JWK "alg" value ("${alg}")`);
   }
 }
 

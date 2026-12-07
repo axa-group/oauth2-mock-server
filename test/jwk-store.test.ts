@@ -47,7 +47,25 @@ describe('JWK Store', () => {
     ])('throws on unsupported algs (alg = %s)', async (alg: string) => {
       const store = new JWKStore();
 
-      await expect(() => store.generate(alg)).rejects.toThrow("Invalid or unsupported \"alg\" (Algorithm) value");
+      await expect(() => store.generate(alg)).rejects.toThrow(`Unsupported JWK "alg" value ("${alg}")`);
+    });
+
+    it.each([
+      'RSA-OAEP',
+      'RSA-OAEP-256',
+      'ECDH-ES',
+      'ECDH-ES+A128KW',
+    ])('throws on encryption algs which cannot be used to sign tokens (alg = %s)', async (alg: string) => {
+      const store = new JWKStore();
+
+      await expect(() => store.generate(alg)).rejects.toThrow(`Unsupported JWK "alg" value ("${alg}")`);
+      expect(store.toJSON()).toHaveLength(0);
+    });
+
+    it('reports an unsupported alg before validating the options', async () => {
+      const store = new JWKStore();
+
+      await expect(() => store.generate('dunno', { crv: 'Ed25519' })).rejects.toThrow('Unsupported JWK "alg" value ("dunno")');
     });
 
     it.each([

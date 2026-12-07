@@ -257,4 +257,19 @@ describe('OpenID configuration id_token_signing_alg_values_supported', () => {
       'RS256',
     ]);
   });
+
+  it('keeps serving the discovery document and the JWKS when generating a key with an unsupported alg fails', async () => {
+    await issuer.keys.generate('ES256');
+
+    await expect(() => issuer.keys.generate('RSA-OAEP')).rejects.toThrow(
+      'Unsupported JWK "alg" value ("RSA-OAEP")',
+    );
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+
+    const jwks = await request(service.requestHandler)
+      .get('/jwks')
+      .expect(200);
+    expect(jwks.body.keys).toHaveLength(1);
+  });
 });
