@@ -6,6 +6,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Events, OAuth2Issuer, OAuth2Service } from '../src';
 import type { MutableResponse } from '../src';
 
+import {
+  isMlDsaSupportedByRuntime,
+  mlDsaUnsupportedError,
+} from './lib/test_helpers';
+
+const isMlDsaSupported = await isMlDsaSupportedByRuntime();
+
 describe('OpenID configuration event', () => {
   it('exports the discovery event name', () => {
     expect(Events.BeforeWellKnownOpenIdConfiguration).toBe(
@@ -152,4 +159,147 @@ describe.each([
     expect(next.body).toEqual(original.body);
     expect(other.body).toEqual(original.body);
   });
+});
+
+describe('OpenID configuration id_token_signing_alg_values_supported', () => {
+  let issuer: OAuth2Issuer;
+  let service: OAuth2Service;
+
+  beforeEach(() => {
+    issuer = new OAuth2Issuer();
+    issuer.url = 'http://internal-provider:8080';
+    service = new OAuth2Service(issuer);
+  });
+
+  async function fetchSigningAlgorithms(): Promise<unknown> {
+    const res = await request(service.requestHandler)
+      .get('/.well-known/openid-configuration')
+      .expect(200);
+
+    return res.body.id_token_signing_alg_values_supported;
+  }
+
+  it('advertises RS256 when the key store is empty', async () => {
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+  });
+
+  it('advertises RS256 once when it is the only signing key', async () => {
+    await issuer.keys.generate('RS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+  });
+
+  it.each(['PS512', 'ES384', 'EdDSA'])(
+    'advertises RS256 alongside %s when it is the only signing key',
+    async (alg) => {
+      await issuer.keys.generate(alg);
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256', alg]);
+    },
+  );
+
+  it('advertises each distinct algorithm of the key store once', async () => {
+    await issuer.keys.generate('ES384');
+    await issuer.keys.generate('EdDSA');
+    await issuer.keys.generate('ES384');
+
+    expect(await fetchSigningAlgorithms()).toEqual([
+      'RS256',
+      'ES384',
+      'EdDSA',
+    ]);
+  });
+
+  it('advertises RS256 first even when it is not the first key', async () => {
+    await issuer.keys.generate('ES256');
+    await issuer.keys.generate('RS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+  });
+
+  it('reflects keys added after the service was created', async () => {
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+
+    await issuer.keys.generate('ES256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+  });
+
+  it('advertises the algorithms in a stable order, regardless of key rotation', async () => {
+    await issuer.keys.generate('ES256');
+    await issuer.keys.generate('PS256');
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'PS256', 'ES256']);
+
+    await issuer.buildToken();
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'PS256', 'ES256']);
+  });
+
+  it('isolates the advertised algorithms from listener mutations', async () => {
+    const otherService = new OAuth2Service(issuer);
+
+    service.once(
+      'beforeWellKnownOpenIdConfiguration',
+      (response: MutableResponse) => {
+        const body = response.body as Record<string, unknown>;
+        const algorithms = body[
+          'id_token_signing_alg_values_supported'
+        ] as string[];
+        algorithms.push('custom-test-alg');
+      },
+    );
+
+    expect(await fetchSigningAlgorithms()).toEqual([
+      'RS256',
+      'custom-test-alg',
+    ]);
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+
+    const other = await request(otherService.requestHandler)
+      .get('/.well-known/openid-configuration')
+      .expect(200);
+    expect(other.body.id_token_signing_alg_values_supported).toEqual([
+      'RS256',
+    ]);
+  });
+
+  it('keeps serving the discovery document and the JWKS when generating a key with an unsupported alg fails', async () => {
+    await issuer.keys.generate('ES256');
+
+    await expect(() => issuer.keys.generate('RSA-OAEP')).rejects.toThrow(
+      'Unsupported JWK "alg" value ("RSA-OAEP")',
+    );
+
+    expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ES256']);
+
+    const jwks = await request(service.requestHandler)
+      .get('/jwks')
+      .expect(200);
+    expect(jwks.body.keys).toHaveLength(1);
+  });
+
+  it.runIf(isMlDsaSupported)(
+    'advertises ML-DSA alongside classical algorithms (hybrid key store)',
+    async () => {
+      await issuer.keys.generate('RS256');
+      await issuer.keys.generate('ML-DSA-65');
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256', 'ML-DSA-65']);
+    },
+  );
+
+  it.skipIf(isMlDsaSupported)(
+    'does not advertise ML-DSA when the runtime cannot generate it',
+    async () => {
+      await issuer.keys.generate('RS256');
+
+      await expect(() => issuer.keys.generate('ML-DSA-65')).rejects.toThrow(
+        mlDsaUnsupportedError,
+      );
+
+      expect(await fetchSigningAlgorithms()).toEqual(['RS256']);
+    },
+  );
 });

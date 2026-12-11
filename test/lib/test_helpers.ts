@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 
 import type { JWTVerifyResult } from "jose";
-import { importJWK, jwtVerify } from "jose";
+import { generateKeyPair, importJWK, jwtVerify } from "jose";
 import { expect } from 'vitest';
 import type request from 'supertest';
 
@@ -62,3 +62,15 @@ export function createJwtAssertion(payload: Record<string, unknown>): string {
   // Signature ommitted on purpose since this mock server explicitly ignores it
   return `${header}.${body}`;
 }
+
+// Node.js 22 WebCrypto lacks ML-DSA support; Node.js 24+ provides it.
+export async function isMlDsaSupportedByRuntime(): Promise<boolean> {
+  try {
+    await generateKeyPair('ML-DSA-44');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const mlDsaUnsupportedError = 'Unrecognized algorithm name';

@@ -53,6 +53,10 @@ let server = new OAuth2Server();
 // Generate a new RSA key and add it to the keystore
 await server.issuer.keys.generate('RS256');
 
+// RSA keys are 2048-bit by default. A larger modulus can be requested
+// (any even number of bits, from 2048 upwards)
+// await server.issuer.keys.generate('PS256', { modulusLength: 3072 });
+
 // Start the server
 await server.start(8080, 'localhost');
 console.log('Issuer URL:', server.issuer.url); // -> http://localhost:8080
@@ -75,6 +79,8 @@ await server.issuer.keys.add({
   // ...
 });
 ```
+
+RSA keys whose modulus is shorter than 2048 bits are rejected when added.
 
 JSON Web Tokens (JWT) can also be built programmatically:
 
@@ -307,12 +313,51 @@ oAuth2Service.addRoute('POST', '/api/v2/clients', (req, res) => {
 
 ### Supported JWK formats
 
-| Crypto scheme     | `kty` | `alg`               |
-| ----------------- | ----- | ------------------- |
-| RSASSA-PKCS1-v1_5 | RSA   | RS256, RS384, RS512 |
-| RSASSA-PSS        | RSA   | PS256, PS384, PS512 |
-| ECDSA             | EC    | ES256, ES384, ES512 |
-| EdDSA             | OKP   | EdDSA, Ed25519      |
+| Crypto scheme                   | `kty` | `alg`                           |
+| ------------------------------- | ----- | ------------------------------- |
+| RSASSA-PKCS1-v1_5               | RSA   | RS256, RS384, RS512             |
+| RSASSA-PSS                      | RSA   | PS256, PS384, PS512             |
+| ECDSA                           | EC    | ES256, ES384, ES512             |
+| EdDSA                           | OKP   | EdDSA, Ed25519                  |
+| ML-DSA (post-quantum, FIPS 204) | AKP   | ML-DSA-44, ML-DSA-65, ML-DSA-87 |
+
+> **Post-quantum (ML-DSA) keys** rely on the runtime's WebCrypto implementation and require Node.js 24 or later.
+> On Node.js 22, generating or adding an ML-DSA key is rejected with a `NotSupportedError`.
+> ML-DSA keys can be mixed with classical keys in the same store
+> (see [Advertised signing algorithms](#advertised-signing-algorithms)).
+> Keys are used in turn when signing: tokens issued by the HTTP endpoints, and by `issuer.buildToken()` called without a `kid`, alternate between them.
+>
+> **Only mix ML-DSA and classical keys when every party verifying the tokens supports ML-DSA**
+> (otherwise, pass `kid` to `issuer.buildToken()` to choose the signing key).
+
+### Advertised signing algorithms
+
+The discovery document's `id_token_signing_alg_values_supported` lists every distinct `alg` of the key store, in a fixed order, and always includes `RS256`.
+
+`RS256` is **always** advertised, even when the key store holds no RS256 key,
+because [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata) requires it.
+The server, however, only signs tokens with the keys present in the store. A client that expects RS256-signed ID tokens
+(RS256 is also the default value of the `id_token_signed_response_alg` client metadata) will therefore reject tokens signed by any other key.
+
+When your client relies on RS256, make sure the key store contains an RS256 key:
+
+```js
+await server.issuer.keys.generate('RS256');
+```
+
+To advertise a different list, override it through the
+[`Events.BeforeWellKnownOpenIdConfiguration`](#event-hooks) hook:
+
+```js
+server.service.on(
+  Events.BeforeWellKnownOpenIdConfiguration,
+  (openIdConfigurationResponse) => {
+    openIdConfigurationResponse.body.id_token_signing_alg_values_supported = [
+      'ES256',
+    ];
+  },
+);
+```
 
 ## Security
 
