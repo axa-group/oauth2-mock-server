@@ -186,12 +186,12 @@ function applyCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function ensureWriteable(res: ServerResponse): void {
+function ensureWriteable(res: ServerResponse, cause?: unknown): void {
   if (!res.writableEnded) {
     return;
   }
 
-  throw new Error('Invalid response state: response already sent');
+  throw new Error('Invalid response state: response already sent', { cause });
 }
 
 /**
@@ -244,10 +244,14 @@ export function sendEmpty(res: ServerResponse, status = 200): void {
 /**
  * Converts an unknown error into a structured JSON error response.
  * `AssertionError` instances produce a 400 `invalid_request`; all other errors produce 500.
+ * When the response has already been sent, it throws instead, attaching the original
+ * error as `cause` so the root cause is not lost.
  * @param err The error to handle.
  * @param res The server response object.
  */
 export function errorHandler(err: unknown, res: ServerResponse): void {
+  ensureWriteable(res, err);
+
   let status = 500;
 
   const errorBody: ProblemDetails = {

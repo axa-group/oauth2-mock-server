@@ -1,6 +1,11 @@
+import { AssertionError } from 'node:assert';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+
 import { describe, it, expect } from 'vitest';
 
 import {
+  errorHandler,
   normalizePath,
   parseBody,
   parseQuery,
@@ -118,5 +123,24 @@ describe('parseQuery', () => {
   it('returns an empty object when there are no query params', () => {
     const req = createMockRequest({ url: '/' });
     expect(parseQuery(req)).toEqual({});
+  });
+});
+
+describe('errorHandler', () => {
+  it.each([
+    new AssertionError({ message: 'invalid input' }),
+    new Error('unexpected failure'),
+  ])('should rethrow with the original error as cause when the response was already sent (%s)', (originalError) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    res.end();
+
+    expect(() => {
+      errorHandler(originalError, res);
+    }).toThrow(
+      expect.objectContaining({
+        message: 'Invalid response state: response already sent',
+        cause: originalError,
+      }),
+    );
   });
 });
