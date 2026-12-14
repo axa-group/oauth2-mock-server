@@ -131,6 +131,27 @@ import { Events } from 'oauth2-mock-server';
 // const { Events } = require('oauth2-mock-server');
 ```
 
+- **Events.BeforeRequestRouting**
+
+  Typed signature: `(res: ServerResponse, req: IncomingMessage) => void`
+
+  Raised for every request (including `OPTIONS` pre-flight, unknown routes and
+  error responses), after the CORS headers are applied and before routing.
+  Headers set here may still be overridden by route handlers. If the listener
+  ends the response, routing is skipped. The request body is not parsed yet.
+
+  ```js
+  // Add security headers to every response
+  server.service.on(Events.BeforeRequestRouting, (res, req) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+
+    // Only trust 'x-forwarded-proto' behind a trusted reverse proxy
+    if (req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('strict-transport-security', 'max-age=31536000');
+    }
+  });
+  ```
+
 - **Events.BeforeWellKnownOpenIdConfiguration**
 
   Typed signature: `(openIdConfigurationResponse: MutableResponse, req: IncomingMessage) => void`

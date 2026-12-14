@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Added
+
+- Add `BeforeRequestRouting` event to `OAuth2Service`, raised for every incoming request before routing, to allow customization of the response, such as adding security headers (reported in [#483](https://github.com/axa-group/oauth2-mock-server/issues/483) by [kikisaeba](https://github.com/kikisaeba))
+
 ### Fixed
 
-- When an error is raised after the response has already been sent, the resulting `Invalid response state: response already sent` error now carries the original error as its `cause`, so the root cause is no longer lost
+- When an error is raised after the response headers have already been sent, the resulting `Invalid response state: response headers already sent` error now carries the original error as its `cause`, so the root cause is no longer lost
 
 ## [9.4.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.3.0...v9.4.0) — 2026-12-10
 

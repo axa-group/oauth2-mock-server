@@ -18,7 +18,11 @@
  * @module lib/oauth2-service
  */
 
-import type { RequestListener } from 'node:http';
+import type {
+  IncomingMessage,
+  RequestListener,
+  ServerResponse,
+} from 'node:http';
 import { URL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -245,10 +249,25 @@ export class OAuth2Service extends EventEmitter {
 
   private buildRequestHandler = (): RequestListener => {
     return (req, res) => {
-      dispatch(this.#routes, req, res).catch((err: unknown) => {
-        errorHandler(err, res);
-      });
+      dispatch(this.#routes, req, res, this.emitBeforeRequestRouting).catch(
+        (err: unknown) => {
+          errorHandler(err, res);
+        },
+      );
     };
+  };
+
+  private emitBeforeRequestRouting = (
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): void => {
+    /**
+     * Before request routing event.
+     * @event OAuth2Service#beforeRequestRouting
+     * @param {ServerResponse} res The server response object.
+     * @param {IncomingMessage} req The incoming HTTP request.
+     */
+    this.emit(Events.BeforeRequestRouting, res, req);
   };
 
   private idTokenSigningAlgorithms(): string[] {

@@ -186,12 +186,15 @@ function applyCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
-function ensureWriteable(res: ServerResponse, cause?: unknown): void {
-  if (!res.writableEnded) {
+function ensureHeadersNotSent(res: ServerResponse, cause?: unknown): void {
+  // Response helpers set headers, which cannot be changed once sent, even before the response ends.
+  if (!res.headersSent) {
     return;
   }
 
-  throw new Error('Invalid response state: response already sent', { cause });
+  throw new Error('Invalid response state: response headers already sent', {
+    cause,
+  });
 }
 
 /**
@@ -207,7 +210,7 @@ export function sendJson(
   status = 200,
   contentType = 'application/json; charset=utf-8',
 ): void {
-  ensureWriteable(res);
+  ensureHeadersNotSent(res);
 
   const content = JSON.stringify(body);
   res.statusCode = status;
@@ -222,7 +225,7 @@ export function sendJson(
  * @param url The URL to redirect to.
  */
 export function sendRedirect(res: ServerResponse, url: string): void {
-  ensureWriteable(res);
+  ensureHeadersNotSent(res);
 
   res.statusCode = 302;
   res.setHeader('Location', url);
@@ -235,7 +238,7 @@ export function sendRedirect(res: ServerResponse, url: string): void {
  * @param status The HTTP status code. Defaults to `200`.
  */
 export function sendEmpty(res: ServerResponse, status = 200): void {
-  ensureWriteable(res);
+  ensureHeadersNotSent(res);
 
   res.statusCode = status;
   res.end();
@@ -244,13 +247,13 @@ export function sendEmpty(res: ServerResponse, status = 200): void {
 /**
  * Converts an unknown error into a structured JSON error response.
  * `AssertionError` instances produce a 400 `invalid_request`; all other errors produce 500.
- * When the response has already been sent, it throws instead, attaching the original
+ * When response headers have already been sent, it throws instead, attaching the original
  * error as `cause` so the root cause is not lost.
  * @param err The error to handle.
  * @param res The server response object.
  */
 export function errorHandler(err: unknown, res: ServerResponse): void {
-  ensureWriteable(res, err);
+  ensureHeadersNotSent(res, err);
 
   let status = 500;
 
@@ -276,18 +279,27 @@ export function errorHandler(err: unknown, res: ServerResponse): void {
 
 /**
  * Dispatches an incoming request to the matching route handler.
- * Applies CORS headers, handles OPTIONS pre-flight, normalises the path,
- * and returns 404 when no route matches.
+ * Applies CORS headers, invokes the `beforeRequestRouting` hook, handles OPTIONS pre-flight,
+ * normalises the path, and returns 404 when no route matches.
+ * Routing is skipped when the hook ends the response.
  * @param routes A map of `"METHOD:path"` keys to route handler functions.
  * @param req The incoming HTTP request.
  * @param res The server response object.
+ * @param beforeRequestRouting Hook invoked before routing, allowing the response to be customised.
  */
 export async function dispatch(
   routes: Map<string, RouteHandler>,
   req: IncomingMessage,
   res: ServerResponse,
+  beforeRequestRouting: (req: IncomingMessage, res: ServerResponse) => void,
 ): Promise<void> {
   applyCorsHeaders(res);
+
+  beforeRequestRouting(req, res);
+
+  if (res.writableEnded) {
+    return;
+  }
 
   assertIsString(req.method, 'Invalid HTTP method');
 
