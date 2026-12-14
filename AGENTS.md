@@ -96,6 +96,7 @@ If neither file needs updating, explicitly confirm that before marking the task 
 - **No duplication.** Shared logic belongs in a shared helper. Refactoring to eliminate duplication is expected and encouraged — it is part of the job, not optional cleanup.
 - **Refactoring is in scope.** Both source and test code may be refactored when it improves clarity or removes duplication. Test refactoring does not require special approval as long as no passing test is deleted or weakened (see [Test integrity](#test-integrity--read-carefully)).
 - **Readability over brevity.** Prefer explicit variable names and intermediate variables over chained expressions. The reader should be able to follow the logic without tracing execution mentally.
+- **Fail loudly, never silently.** This library is a test helper, often run headless in CI where nobody reads the console. When something unexpected happens (an invalid state, a misused hook, a response written twice), throw and let the error propagate, even if that crashes the process. Do not catch an unexpected error just to log it and carry on, and do not add recovery paths that hide misuse. A crashed test run points straight at the bug; a log line nobody reads does not.
 
 ## Adding new source files
 
