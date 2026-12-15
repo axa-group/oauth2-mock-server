@@ -1,6 +1,6 @@
 {
   "name": "oauth2-mock-server",
-  "version": "9.4.0",
+  "version": "9.5.0",
   "description": "OAuth2 and OpenID Connect mock server for automated testing and development. Issues cryptographically signed JWTs via JWK key pairs. OIDC-conformant, exposes discovery, JWKS, authorization, token, userinfo, introspection, revocation, and end-session endpoints. PKCE support and per-test response customization. CLI and JavaScript/TypeScript library.",
   "type": "module",
   "keywords": [
@@ -75,27 +75,27 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@types/supertest": "^7.2.1",
-    "@vitest/coverage-v8": "^5.0.3",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vitest/eslint-plugin": "^1.6.28",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-import-resolver-typescript": "^4.4.6",
-    "eslint-plugin-import-x": "^4.19.0",
-    "eslint-plugin-jsdoc": "^65.7.5",
+    "eslint-plugin-import-x": "^4.20.2",
+    "eslint-plugin-jsdoc": "^65.8.3",
     "eslint-plugin-prettier": "^5.5.7",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "supertest": "^7.3.2",
-    "tsdown": "^0.23.9",
+    "tsdown": "^0.23.10",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.75.0",
-    "vitest": "^5.0.3"
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "@types/node": "$@types/node"
   },
   "allowScripts": {
-    "unrs-resolver@1.12.2": true
+    "unrs-resolver@1.13.0": true
   }
 }
