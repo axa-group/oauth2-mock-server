@@ -1,11 +1,23 @@
-import { describe, it, expect } from 'vitest';
+import { AssertionError } from 'node:assert';
+import {
+  IncomingMessage,
+  ServerResponse,
+  type RequestListener,
+} from 'node:http';
+import { Socket } from 'node:net';
+
+import { describe, it, expect, vi } from 'vitest';
+import request from 'supertest';
 
 import {
+  dispatch,
+  errorHandler,
   normalizePath,
   parseBody,
   parseQuery,
   urlCombine,
 } from '../src/lib/oauth2-service.http';
+import type { RouteHandler } from '../src/lib/types';
 
 import { createMockRequest } from './lib/test_helpers';
 
@@ -118,5 +130,126 @@ describe('parseQuery', () => {
   it('returns an empty object when there are no query params', () => {
     const req = createMockRequest({ url: '/' });
     expect(parseQuery(req)).toEqual({});
+  });
+});
+
+describe('errorHandler', () => {
+  it.each(['writeHead', 'flushHeaders'] as const)('should preserve the original error after %s without ending the response', (method) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    const originalError = new Error('unexpected failure');
+
+    if (method === 'writeHead') {
+      res.writeHead(200);
+    } else {
+      res.flushHeaders();
+    }
+
+    expect(res.headersSent).toBe(true);
+    expect(res.writableEnded).toBe(false);
+    expect(() => {
+      errorHandler(originalError, res);
+    }).toThrow(
+      expect.objectContaining({
+        message: 'Invalid response state: response headers already sent',
+        cause: originalError,
+      }),
+    );
+  });
+
+  it.each([
+    new AssertionError({ message: 'invalid input' }),
+    new Error('unexpected failure'),
+  ])('should rethrow with the original error as cause when the response was already sent (%s)', (originalError) => {
+    const res = new ServerResponse(new IncomingMessage(new Socket()));
+    res.end();
+
+    expect(() => {
+      errorHandler(originalError, res);
+    }).toThrow(
+      expect.objectContaining({
+        message: 'Invalid response state: response headers already sent',
+        cause: originalError,
+      }),
+    );
+  });
+});
+
+describe('dispatch', () => {
+  const corsHeaders = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'Content-Type, Authorization',
+  };
+
+  function buildListener(
+    routes: Map<string, RouteHandler>,
+    beforeRequestRouting: (req: IncomingMessage, res: ServerResponse) => void,
+  ): RequestListener {
+    return (req, res) => {
+      void dispatch(routes, req, res, beforeRequestRouting);
+    };
+  }
+
+  function endWithTeapot(_req: IncomingMessage, res: ServerResponse): void {
+    res.statusCode = 418;
+    res.end();
+  }
+
+  it('should have the CORS headers already set when the hook is invoked', async () => {
+    let headersSeenByHook: Record<string, unknown> = {};
+
+    const listener = buildListener(new Map(), (_req, res) => {
+      headersSeenByHook = {
+        'access-control-allow-origin': res.getHeader('access-control-allow-origin'),
+        'access-control-allow-methods': res.getHeader('access-control-allow-methods'),
+        'access-control-allow-headers': res.getHeader('access-control-allow-headers'),
+      };
+    });
+
+    await request(listener).get('/unknown').expect(404);
+
+    expect(headersSeenByHook).toStrictEqual(corsHeaders);
+  });
+
+  it('should let the hook override the CORS headers', async () => {
+    const handler = vi.fn<RouteHandler>((_req, res) => {
+      res.end();
+    });
+    const routes = new Map([['GET:/route', handler]]);
+
+    const listener = buildListener(routes, (_req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', 'https://app.example.com');
+      res.setHeader('Access-Control-Allow-Methods', 'GET');
+      res.removeHeader('Access-Control-Allow-Headers');
+    });
+
+    const res = await request(listener).get('/route').expect(200);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(res.headers['access-control-allow-origin']).toBe('https://app.example.com');
+    expect(res.headers['access-control-allow-methods']).toBe('GET');
+    expect(res.headers).not.toHaveProperty('access-control-allow-headers');
+  });
+
+  it('should not invoke the route handler when the hook ends the response', async () => {
+    const handler = vi.fn<RouteHandler>();
+    const routes = new Map([['GET:/route', handler]]);
+
+    const listener = buildListener(routes, endWithTeapot);
+
+    await request(listener).get('/route').expect(418);
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['OPTIONS pre-flight', 'options', '/route'],
+    ['unknown route', 'get', '/unknown'],
+  ] as const)('should let the hook end the response before the built-in %s response', async (_case, method, path) => {
+    const listener = buildListener(new Map(), endWithTeapot);
+
+    const res = await request(listener)[method](path);
+
+    expect(res.status).toBe(418);
   });
 });

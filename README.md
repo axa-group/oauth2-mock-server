@@ -15,7 +15,7 @@ The purpose of this package is to provide an easily configurable OAuth 2 server,
 - **Per-test customization via event hooks.** Use `server.service.once(Events.xxx, ...)` to alter token claims, simulate errors, or modify responses for a single test — without reconfiguring the server.
 - **TypeScript-first.** Full type definitions ship with the package. The entire codebase is written in strict TypeScript.
 
-> **Warning:** This tool is _not_ intended to be used as an actual production grade OAuth 2 server. It lacks many features that would be required in a proper implementation.
+> ⚠️ **Warning:** This tool is _not_ intended to be used as an actual production grade OAuth 2 server. It lacks many features that would be required in a proper implementation.
 
 ## Requirements
 
@@ -111,7 +111,7 @@ let server = new OAuth2Server(
 );
 ```
 
-> **Note:** Enabling HTTPS will also update the issuer URL to reflect the current protocol.
+> ℹ️ **Note:** Enabling HTTPS will also update the issuer URL to reflect the current protocol.
 
 ## Event Hooks
 
@@ -120,6 +120,9 @@ The library provides a convenient way, through event emitters, to programmatical
 - Use `server.service.once(Events.Xxx, handler)` to intercept a single request (ideal for per-test overrides).
 - Use `server.service.on(Events.Xxx, handler)` for persistent hooks that apply to every request (such as always-present custom claims, for instance).
 
+> ⚠️ **Warning:**
+> Event handlers are invoked synchronously and their return value is ignored. Do not use `async` handlers or defer work (e.g. with `await` or `setTimeout`): the server will not wait for them, so late changes are silently lost or fail once the response has been sent, and a rejected promise becomes an unhandled rejection.
+
 The list of supported events is exported by the library for a guided usage.
 
 ```js
@@ -127,6 +130,27 @@ import { Events } from 'oauth2-mock-server';
 // ...or in CommonJS style:
 // const { Events } = require('oauth2-mock-server');
 ```
+
+- **Events.BeforeRequestRouting**
+
+  Typed signature: `(res: ServerResponse, req: IncomingMessage) => void`
+
+  Raised for every request (including `OPTIONS` pre-flight, unknown routes and
+  error responses), after the CORS headers are applied and before routing.
+  Headers set here may still be overridden by route handlers. If the listener
+  ends the response, routing is skipped. The request body is not parsed yet.
+
+  ```js
+  // Add security headers to every response
+  server.service.on(Events.BeforeRequestRouting, (res, req) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+
+    // Only trust 'x-forwarded-proto' behind a trusted reverse proxy
+    if (req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('strict-transport-security', 'max-age=31536000');
+    }
+  });
+  ```
 
 - **Events.BeforeWellKnownOpenIdConfiguration**
 
@@ -223,9 +247,12 @@ import { Events } from 'oauth2-mock-server';
   ```js
   // Modify the uri and query parameters
   // before the authorization redirect
-  server.service.once(Events.BeforeAuthorizeRedirect, (authorizeRedirectUri, req) => {
-    authorizeRedirectUri.url.searchParams.set('foo', 'bar');
-  });
+  server.service.once(
+    Events.BeforeAuthorizeRedirect,
+    (authorizeRedirectUri, req) => {
+      authorizeRedirectUri.url.searchParams.set('foo', 'bar');
+    },
+  );
   ```
 
 - **Events.BeforePostLogoutRedirect**
@@ -235,9 +262,12 @@ import { Events } from 'oauth2-mock-server';
   ```js
   // Modify the uri and query parameters
   // before the post_logout_redirect_uri redirect
-  server.service.once(Events.BeforePostLogoutRedirect, (postLogoutRedirectUri, req) => {
-    postLogoutRedirectUri.url.searchParams.set('foo', 'bar');
-  });
+  server.service.once(
+    Events.BeforePostLogoutRedirect,
+    (postLogoutRedirectUri, req) => {
+      postLogoutRedirectUri.url.searchParams.set('foo', 'bar');
+    },
+  );
   ```
 
 - **Events.BeforeIntrospect**

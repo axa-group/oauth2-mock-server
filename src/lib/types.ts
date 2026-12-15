@@ -74,6 +74,16 @@ export type JwtTransform = (header: Header, payload: Payload) => void;
  */
 export enum Events {
   /**
+   * Raised for every incoming request, after the CORS headers are applied and
+   * before the request is routed (including `OPTIONS` pre-flight, unknown routes
+   * and error responses). Allows mutating the response.
+   * If a listener ends the response, routing is skipped.
+   *
+   * Handler signature: `(res: ServerResponse, req: IncomingMessage) => void`
+   */
+  BeforeRequestRouting = 'beforeRequestRouting',
+
+  /**
    * Raised by the OpenID configuration endpoint before the response is sent.
    * Allows mutating the discovery metadata and status code, for example to
    * advertise a browser-facing authorization endpoint separately from the issuer.

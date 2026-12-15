@@ -1,4 +1,4 @@
-import { IncomingMessage, type RequestListener } from 'node:http';
+import { IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import qs from 'node:querystring';
 import { AssertionError } from 'node:assert';
 
@@ -7,7 +7,7 @@ import request from 'supertest';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
 import { OAuth2Issuer, OAuth2Service } from '../src';
-import type { HttpMethod, MutableRedirectUri } from '../src';
+import type { AugmentedRequest, HttpMethod, MutableRedirectUri } from '../src';
 import {
   createPKCECodeChallenge,
   createPKCEVerifier,
@@ -913,6 +913,114 @@ describe.each([
 
       expect(res).toMatchObject({
         headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+
+    describe('beforeRequestRouting event', () => {
+      it.each([
+        ['get', '/.well-known/openid-configuration', 200],
+        ['get', '/jwks', 200],
+        ['options', '/token', 204],
+        ['get', '/unknown-route', 404],
+        ['post', '/token', 400],
+      ] as const)('should allow adding headers to a %s %s response (%i)', async (method, path, status) => {
+        let reqSeenByListener: unknown;
+
+        service.once('beforeRequestRouting', (res: ServerResponse, req: IncomingMessage) => {
+          reqSeenByListener = req;
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+        });
+
+        const res = await request(service.requestHandler)[method](path)
+          .expect(status);
+
+        expect(reqSeenByListener).toBeInstanceOf(IncomingMessage);
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+      });
+
+      it('should be raised after the CORS headers are applied', async () => {
+        let corsOriginSeenByListener: unknown;
+
+        service.once('beforeRequestRouting', (res: ServerResponse) => {
+          corsOriginSeenByListener = res.getHeader('Access-Control-Allow-Origin');
+        });
+
+        await request(service.requestHandler)
+          .get('/jwks')
+          .expect(200);
+
+        expect(corsOriginSeenByListener).toBe('*');
+      });
+
+      it('should let route handlers override headers set by listeners', async () => {
+        service.once('beforeRequestRouting', (res: ServerResponse) => {
+          res.setHeader('Content-Type', 'text/plain');
+        });
+
+        const res = await request(service.requestHandler)
+          .get('/jwks')
+          .expect(200);
+
+        expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
+      });
+
+      it('should skip routing when a listener ends the response', async () => {
+        service.once('beforeRequestRouting', (res: ServerResponse) => {
+          res.statusCode = 418;
+          res.end();
+        });
+
+        const res = await request(service.requestHandler)
+          .get('/jwks')
+          .expect(418);
+
+        expect(res.text).toBeFalsy();
+      });
+
+      it('should return 500 when a listener throws', async () => {
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        service.once('beforeRequestRouting', () => {
+          throw new Error('listener failure');
+        });
+
+        try {
+          await request(service.requestHandler)
+            .get('/jwks')
+            .expect(500);
+
+          expect(consoleErrorSpy).toHaveBeenCalled();
+        } finally {
+          consoleErrorSpy.mockRestore();
+        }
+      });
+
+      it('should be raised before the request body and query are parsed', async () => {
+        const customService = new OAuth2Service(service.issuer);
+        let seenByListener: { body: unknown; query: unknown } | undefined;
+        let seenByHandler: { body: unknown; query: unknown } | undefined;
+
+        customService.once('beforeRequestRouting', (_res: ServerResponse, req: IncomingMessage) => {
+          seenByListener = {
+            body: (req as AugmentedRequest).body,
+            query: (req as AugmentedRequest).query,
+          };
+        });
+        customService.addRoute('POST', '/custom', (req, res) => {
+          seenByHandler = { body: req.body, query: req.query };
+          res.end();
+        });
+
+        await request(customService.requestHandler)
+          .post('/custom?foo=bar')
+          .type('form')
+          .send({ name: 'value' })
+          .expect(200);
+
+        expect(seenByListener).toStrictEqual({ body: undefined, query: undefined });
+        expect(seenByHandler).toStrictEqual({
+          body: { name: 'value' },
+          query: { foo: 'bar' },
+        });
       });
     });
 
