@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - The CLI now logs an `https://` listening address when a certificate and its key are provided
 - Requests to a path starting with `//` or `/\` are now answered with a 404
 - Registering a route or an endpoint with a path starting with `//` or `/\` now throws
+- A malformed `redirect_uri` or `post_logout_redirect_uri` is now answered with a 400, instead of a 500
 
 ## [9.5.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.4.0...v9.5.0) — 2026-12-15
 

@@ -33,6 +33,7 @@ import { parse } from 'basic-auth';
 import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
 import { supportedAlgs } from './jwk-store.keys';
 import {
+  assertIsAbsoluteUrl,
   assertIsString,
   assertIsStringOrUndefined,
   assertIsValidTokenRequest,
@@ -532,6 +533,10 @@ export class OAuth2Service extends EventEmitter {
       'Invalid code_challenge_method type',
     );
 
+    assertIsAbsoluteUrl(
+      redirectUri,
+      'Invalid redirect_uri: expected an absolute URL',
+    );
     const url = new URL(redirectUri);
 
     if (responseType === 'code') {
@@ -640,6 +645,10 @@ export class OAuth2Service extends EventEmitter {
       return;
     }
 
+    assertIsAbsoluteUrl(
+      uri,
+      'Invalid post_logout_redirect_uri: expected an absolute URL',
+    );
     const redirectUrl = new URL(uri);
 
     const state = req.query['state'];

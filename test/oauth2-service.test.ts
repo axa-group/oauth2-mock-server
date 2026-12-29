@@ -1340,6 +1340,29 @@ describe.each([
       assert400ProblemDetails(res, 'Invalid redirectUri type');
     });
 
+    it.each([
+      'not-a-url',
+      '/relative/callback',
+      '',
+    ])('should return 400 when the authorize endpoint is called with a malformed redirect_uri (%s)', async (redirectUri) => {
+      const res = await request(service.requestHandler)
+        .get('/authorize')
+        .query({ response_type: 'code', redirect_uri: redirectUri });
+
+      assert400ProblemDetails(res, 'Invalid redirect_uri: expected an absolute URL');
+    });
+
+    it.each([
+      'not-a-url',
+      '/relative/callback',
+    ])('should return 400 when end_session_endpoint is called with a malformed post_logout_redirect_uri (%s)', async (redirectUri) => {
+      const res = await request(service.requestHandler)
+        .get('/endsession')
+        .query({ post_logout_redirect_uri: redirectUri });
+
+      assert400ProblemDetails(res, 'Invalid post_logout_redirect_uri: expected an absolute URL');
+    });
+
 
 
     it('should return 400 from the OpenID configuration endpoint when issuer url is not set', async () => {
