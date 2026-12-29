@@ -89,6 +89,18 @@ If neither file needs updating, explicitly confirm that before marking the task 
 
   Separate each group with a blank line.
 
+## What the server accepts and rejects
+
+The library aims to be compliant in what it sends and permissive in what it accepts. Reject a request only when:
+
+- it is malformed: a value the server uses is missing, or does not have the format its specification requires;
+- it asks for something the server does not support;
+- accepting it would make the server send something that is not compliant, or that ignores what the client asked for in the same flow.
+
+Accept everything else, even when a specification requires a real server to refuse it: unknown clients, wrong secrets, unsigned or expired assertions. Finding the mistakes of the application under test is not a goal in itself.
+
+"Fail loudly" (see [Coding style](#coding-style)) is about bugs in this library and misused hooks, not a reason to reject more requests.
+
 ## Coding style
 
 - **Boring over clever.** Write straightforward, easy-to-read code. Avoid one-liners, clever tricks, or expressions that require a second read to understand. If it needs a comment to explain what it does, rewrite it instead.
@@ -96,7 +108,7 @@ If neither file needs updating, explicitly confirm that before marking the task 
 - **No duplication.** Shared logic belongs in a shared helper. Refactoring to eliminate duplication is expected and encouraged — it is part of the job, not optional cleanup.
 - **Refactoring is in scope.** Both source and test code may be refactored when it improves clarity or removes duplication. Test refactoring does not require special approval as long as no passing test is deleted or weakened (see [Test integrity](#test-integrity--read-carefully)).
 - **Readability over brevity.** Prefer explicit variable names and intermediate variables over chained expressions. The reader should be able to follow the logic without tracing execution mentally.
-- **Fail loudly, never silently.** This library is a test helper, often run headless in CI where nobody reads the console. When something unexpected happens (an invalid state, a misused hook, a response written twice), throw and let the error propagate, even if that crashes the process. Do not catch an unexpected error just to log it and carry on, and do not add recovery paths that hide misuse. A crashed test run points straight at the bug; a log line nobody reads does not.
+- **Fail loudly, never silently.** This library is a test helper, often run headless in CI where nobody reads the console. When something unexpected happens (an invalid state, a misused hook, a response written twice), throw and let the error propagate, even if that crashes the process. A crashed test run points straight at the bug.
 
 ## Adding new source files
 
