@@ -32,9 +32,12 @@ import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
 import { supportedAlgs } from './jwk-store.keys';
 import {
   assertIsAbsoluteUrl,
+  assertIsPlainObject,
   assertIsString,
   assertIsStringOrUndefined,
   assertIsValidTokenRequest,
+  OAuthError,
+  toOAuthErrorBody,
 } from './assertions';
 import type {
   AugmentedRequest,
@@ -58,6 +61,7 @@ import { InternalEvents, supportedPkceAlgorithms } from './types-internals';
 import {
   assertEndpointsStartWithAForwardSlash,
   assignQuery,
+  disableCaching,
   dispatch,
   errorHandler,
   normalizePath,
@@ -78,6 +82,12 @@ import {
   parseJwtBearerAssertionPayload,
 } from './oauth2-service.jwt-assertion';
 
+interface ValidatedTokenRequest {
+  reqBody: TokenRequest;
+  scope: string | undefined;
+  transform: JwtTransform;
+}
+
 const grantsIssuingIdToken = new Set([
   'authorization_code',
   'password',
@@ -86,6 +96,14 @@ const grantsIssuingIdToken = new Set([
 
 // OpenID Connect Discovery requires RS256 to always be advertised.
 const mandatoryIdTokenSigningAlgorithm = 'RS256';
+
+// Parameters sent without a value are treated as omitted (RFC 6749, section 3.2).
+function omitEmptyParameters(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const parameters = Object.entries(body).filter(([, value]) => value !== '');
+  return Object.fromEntries(parameters);
+}
 
 const DEFAULT_ENDPOINTS: OAuth2Endpoints = Object.freeze({
   wellKnownDocument: '/.well-known/openid-configuration',
@@ -367,23 +385,24 @@ export class OAuth2Service extends EventEmitter {
   private async assertValidPkce(code: string, verifier: string): Promise<void> {
     const savedCodeChallenge = this.#codeChallenges.get(code);
     if (savedCodeChallenge === undefined) {
-      throw new AssertionError({ message: 'code_challenge required' });
+      throw new OAuthError('invalid_grant', 'code_challenge required');
     }
     this.#codeChallenges.delete(code);
     if (!isValidPkceCodeVerifier(verifier)) {
-      throw new AssertionError({
-        message:
-          "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1",
-      });
+      throw new OAuthError(
+        'invalid_grant',
+        "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1",
+      );
     }
     const doesVerifierMatchCodeChallenge = await pkceVerifierMatchesChallenge(
       verifier,
       savedCodeChallenge,
     );
     if (!doesVerifierMatchCodeChallenge) {
-      throw new AssertionError({
-        message: 'code_verifier provided does not match code_challenge',
-      });
+      throw new OAuthError(
+        'invalid_grant',
+        'code_verifier provided does not match code_challenge',
+      );
     }
   }
 
@@ -410,21 +429,25 @@ export class OAuth2Service extends EventEmitter {
     };
   }
 
-  private tokenHandler: RouteHandler = async (req, res) => {
-    const reqBody = await parseBody(req);
+  private async validateTokenRequest(
+    req: AugmentedRequest,
+  ): Promise<ValidatedTokenRequest> {
+    const parsedBody = await parseBody(req);
+    assertIsPlainObject(parsedBody, 'Invalid token request body');
+
+    const reqBody = omitEmptyParameters(parsedBody);
     assertIsValidTokenRequest(reqBody);
 
     req.body = reqBody;
 
-    const tokenTtl = defaultTokenTtl;
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Pragma', 'no-cache');
-
     // Reject a malformed client id before an authorization code gets redeemed.
     tryExtractClientIdFrom(req as unknown as TokenRequestIncomingMessage);
 
-    let xfn: ScopesOrTransform | undefined;
+    let transform: JwtTransform;
+
+    if (reqBody.grant_type === 'authorization_code' && !('code' in reqBody)) {
+      throw new OAuthError('invalid_request', 'code required');
+    }
 
     if ('code_verifier' in reqBody && 'code' in reqBody) {
       await this.assertValidPkce(reqBody.code, reqBody.code_verifier);
@@ -435,12 +458,12 @@ export class OAuth2Service extends EventEmitter {
 
     switch (reqBody.grant_type) {
       case 'client_credentials':
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, { scope, aud });
         };
         break;
       case 'password':
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, {
             sub: reqBody.username,
             amr: ['pwd'],
@@ -451,7 +474,7 @@ export class OAuth2Service extends EventEmitter {
       case 'authorization_code':
       case 'refresh_token':
         scope = scope ?? 'dummy';
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, { sub: 'johndoe', amr: ['pwd'], scope });
         };
         break;
@@ -462,7 +485,7 @@ export class OAuth2Service extends EventEmitter {
           reqBody.assertion,
         );
 
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, {
             sub: assertionPayload.sub,
             client_id: assertionPayload.sub,
@@ -472,13 +495,38 @@ export class OAuth2Service extends EventEmitter {
         break;
       }
       default:
-        throw new AssertionError({ message: 'Invalid grant type' });
+        throw new OAuthError('unsupported_grant_type', 'Invalid grant type');
     }
+
+    return { reqBody, scope, transform };
+  }
+
+  private tokenHandler: RouteHandler = async (req, res) => {
+    let tokenRequest: ValidatedTokenRequest;
+
+    // Only cover the validation: errors raised by the event hooks are not
+    // OAuth errors, and must not be presented as such to the client.
+    try {
+      tokenRequest = await this.validateTokenRequest(req);
+    } catch (err) {
+      if (res.headersSent || !(err instanceof AssertionError)) {
+        throw err;
+      }
+
+      disableCaching(res);
+      sendJson(res, toOAuthErrorBody(err), 400);
+      return;
+    }
+
+    const { reqBody, scope, transform } = tokenRequest;
+    const tokenTtl = defaultTokenTtl;
+
+    disableCaching(res);
 
     const token = await this.buildToken(
       req as unknown as TokenRequestIncomingMessage,
       tokenTtl,
-      xfn,
+      transform,
     );
 
     const resBody: Record<string, unknown> = {

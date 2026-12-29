@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- Requests rejected by the token endpoint are now reported in the format defined by [RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2) (`{ "error": "...", "error_description": "..." }`, as `application/json`)
+- Empty parameters of token requests are now treated as omitted, and are no longer exposed to the event handlers through `req.body`
+- The token endpoint now rejects an `authorization_code` request without a `code`
 - The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
 
 ### Fixed

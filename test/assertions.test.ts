@@ -1,9 +1,26 @@
+import { AssertionError } from 'node:assert';
 import type { AddressInfo } from 'net';
 
 import { describe, expect, it } from 'vitest';
 
-import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest } from '../src/lib/assertions';
+import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest, OAuthError, toOAuthErrorBody } from '../src/lib/assertions';
 
+
+describe('toOAuthErrorBody', () => {
+  it('exposes the code of an OAuthError', () => {
+    expect(toOAuthErrorBody(new OAuthError('invalid_grant', 'boom'))).toStrictEqual({
+      error: 'invalid_grant',
+      error_description: 'boom',
+    });
+  });
+
+  it('defaults to invalid_request for any other AssertionError', () => {
+    expect(toOAuthErrorBody(new AssertionError({ message: 'boom' }))).toStrictEqual({
+      error: 'invalid_request',
+      error_description: 'boom',
+    });
+  });
+});
 
 describe('assertIsString', () => {
   it.each([

@@ -55,6 +55,19 @@ export function assert400ProblemDetails(res: request.Response, detail: string) {
   expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
 }
 
+export function assert400OAuthError(res: request.Response, error: string, description: string) {
+  expect(res.statusCode).toBe(400);
+
+  expect(res.body).toStrictEqual({
+    error,
+    error_description: description,
+  });
+
+  expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
+  expect(res.headers['cache-control']).toBe('no-store');
+  expect(res.headers['pragma']).toBe('no-cache');
+}
+
 export function createJwtAssertion(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');

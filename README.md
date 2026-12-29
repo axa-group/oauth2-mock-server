@@ -215,6 +215,12 @@ import { Events } from 'oauth2-mock-server';
   });
   ```
 
+  This event is not raised when the token endpoint rejects the request (because
+  of an unsupported grant type or a mismatching PKCE verifier, for instance).
+  Such requests are answered with a `400` status code and a standard OAuth 2
+  error body, such as
+  `{ "error": "unsupported_grant_type", "error_description": "Invalid grant type" }`.
+
 - **Events.BeforeUserinfo**
 
   Typed signature: `(userInfoResponse: MutableResponse, req: IncomingMessage) => void`

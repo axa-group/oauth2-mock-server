@@ -15,10 +15,9 @@
 
 /** @module lib/oauth2-service.client-id */
 
-import { AssertionError } from 'node:assert';
-
 import { parse } from 'basic-auth';
 
+import { OAuthError } from './assertions';
 import type { TokenRequestIncomingMessage } from './types';
 
 // RFC 6749, section 2.3.1 requires clients to form-encode the client id sent in
@@ -29,10 +28,10 @@ function decodeClientId(clientId: string): string {
   try {
     return decodeURIComponent(withSpaces);
   } catch {
-    throw new AssertionError({
-      message:
-        "Invalid client id in the 'Authorization' header: expected to be form-encoded",
-    });
+    throw new OAuthError(
+      'invalid_request',
+      "Invalid client id in the 'Authorization' header: expected to be form-encoded",
+    );
   }
 }
 

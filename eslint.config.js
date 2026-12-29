@@ -73,7 +73,11 @@ export default defineConfig(
       'vitest/expect-expect': [
         'error',
         {
-          assertFunctionNames: ['expect', 'assert400ProblemDetails'],
+          assertFunctionNames: [
+            'expect',
+            'assert400OAuthError',
+            'assert400ProblemDetails',
+          ],
           additionalTestBlockFunctions: [],
         },
       ],

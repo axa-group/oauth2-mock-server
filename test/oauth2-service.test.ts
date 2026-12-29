@@ -1,21 +1,22 @@
-import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { createServer, IncomingMessage, ServerResponse, type RequestListener } from 'node:http';
+import { Socket } from 'node:net';
 import { text } from 'node:stream/consumers';
 import qs from 'node:querystring';
-import { AssertionError } from 'node:assert';
+import assert, { AssertionError } from 'node:assert';
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
 import { Events, tryExtractClientIdFrom, OAuth2Issuer, OAuth2Service } from '../src';
-import type { AugmentedRequest, HttpMethod, MutableRedirectUri, MutableToken, TokenRequestIncomingMessage } from '../src';
+import type { AugmentedRequest, HttpMethod, MutableRedirectUri, MutableResponse, MutableToken, TokenRequestIncomingMessage } from '../src';
 import {
   createPKCECodeChallenge,
   createPKCEVerifier,
 } from '../src/lib/oauth2-service.pkce';
 
 import * as testKeys from './keys';
-import { assert400ProblemDetails, createJwtAssertion, verifyTokenWithKey } from './lib/test_helpers';
+import { assert400OAuthError, assert400ProblemDetails, createJwtAssertion, createMockRequest, verifyTokenWithKey } from './lib/test_helpers';
 
 describe('OAuth2Service endpoint validation', () => {
   it('should accept undefined endpoints', () => {
@@ -540,7 +541,7 @@ describe.each([
           grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         });
 
-      assert400ProblemDetails(res, "Invalid 'assertion' type");
+      assert400OAuthError(res, 'invalid_request', "Invalid 'assertion' type");
     });
 
     it('should reject a jwt-bearer grant with an invalid assertion format', async () => {
@@ -550,8 +551,9 @@ describe.each([
           assertion: 'not-a-jwt',
         });
 
-      assert400ProblemDetails(
+      assert400OAuthError(
         res,
+        'invalid_grant',
         "Invalid 'assertion' format: expected at least header.payload",
       );
     });
@@ -565,7 +567,7 @@ describe.each([
           assertion,
         });
 
-      assert400ProblemDetails(res, "Invalid 'assertion' payload: malformed JSON");
+      assert400OAuthError(res, 'invalid_grant', "Invalid 'assertion' payload: malformed JSON");
     });
 
     it('should reject a jwt-bearer grant with no sub claim in assertion payload', async () => {
@@ -577,8 +579,9 @@ describe.each([
           assertion,
         });
 
-      assert400ProblemDetails(
+      assert400OAuthError(
         res,
+        'invalid_grant',
         "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
       );
     });
@@ -787,7 +790,7 @@ describe.each([
           grant_type: 'INVALID_GRANT_TYPE',
         });
 
-      assert400ProblemDetails(res, 'Invalid grant type');
+      assert400OAuthError(res, 'unsupported_grant_type', 'Invalid grant type');
     });
 
     it('should be able to transform the token endpoint response', async () => {
@@ -1250,7 +1253,7 @@ describe.each([
           code_verifier: verifier,
         });
 
-        assert400ProblemDetails(res, 'code_verifier provided does not match code_challenge');
+        assert400OAuthError(res, 'invalid_grant', 'code_verifier provided does not match code_challenge');
       });
 
       it('should revoke on invalid code_verifier', async () => {
@@ -1275,8 +1278,9 @@ describe.each([
           code_verifier: 'invalid',
         });
 
-        assert400ProblemDetails(
+        assert400OAuthError(
           res,
+          'invalid_grant',
           "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
       });
 
@@ -1298,7 +1302,7 @@ describe.each([
           code_verifier: createPKCEVerifier(),
         });
 
-        assert400ProblemDetails(res, 'code_challenge required');
+        assert400OAuthError(res, 'invalid_grant', 'code_challenge required');
       });
 
       it('should revoke on unsupported code_challende_method', async () => {
@@ -1348,7 +1352,7 @@ describe.each([
         .type('text/plain')
         .send('grant_type=client_credentials');
 
-      assert400ProblemDetails(res, 'Invalid token request body');
+      assert400OAuthError(res, 'invalid_request', 'Invalid token request body');
     });
 
     it('should accept a token request whose body has already been parsed', async () => {
@@ -1410,7 +1414,124 @@ describe.each([
         .set('Content-Type', 'application/json')
         .send('{bad json}');
 
-      assert400ProblemDetails(res, 'Malformed JSON payload');
+      assert400OAuthError(res, 'invalid_request', 'Malformed JSON payload');
+    });
+
+    it('should reject a PKCE code redeemed twice', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+        code_verifier: verifier,
+      };
+
+      await tokenRequest(service.requestHandler).send(body).expect(200);
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, 'invalid_grant', 'code_challenge required');
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code: '' }],
+    ])('should reject a code_verifier sent with a %s code', async (_case, parameters) => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code_verifier: createPKCEVerifier(), ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code required');
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code: '' }],
+    ])('should reject an authorization_code request with a %s code and no code_verifier', async (_case, parameters) => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code required');
+    });
+
+    it('should ignore a code_verifier sent with another grant type', async () => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'refresh_token', code_verifier: createPKCEVerifier() });
+
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['grant_type', { grant_type: '' }],
+      ['assertion', { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: '' }],
+    ])('should treat an empty %s as omitted', async (name, body) => {
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, 'invalid_request', `Invalid '${name}' type`);
+    });
+
+    it('should not expose the empty token request parameters to the hooks', async () => {
+      let bodySeenByHook: unknown;
+
+      service.once(Events.BeforeResponse, (_tokenEndpointResponse: MutableResponse, req: TokenRequestIncomingMessage) => {
+        bodySeenByHook = req.body;
+      });
+
+      await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code: 'abc', code_verifier: '' })
+        .expect(200);
+
+      expect(bodySeenByHook).toStrictEqual({ grant_type: 'authorization_code', code: 'abc' });
+    });
+
+    it.each([
+      Events.BeforeTokenSigning,
+      Events.BeforeResponse,
+    ])('should not present a failed assertion of a %s hook as an OAuth error', async (event) => {
+      service.once(event, () => {
+        assert.fail('hook failure');
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'client_credentials' });
+
+      assert400ProblemDetails(res, 'hook failure');
+    });
+
+    it('should return 500 when the token request validation fails unexpectedly', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const parsingSpy = vi.spyOn(URLSearchParams.prototype, Symbol.iterator).mockImplementationOnce(() => {
+        throw new Error('unexpected failure');
+      });
+
+      const res = await request(service.requestHandler)
+        .post('/token')
+        .type('form')
+        .send('grant_type=client_credentials');
+
+      expect(res.status).toBe(500);
+      expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(errorSpy).toHaveBeenCalledOnce();
+
+      parsingSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('should let the original token error through when the response headers were already sent', async () => {
+      const { tokenHandler } = service as unknown as { tokenHandler: (req: IncomingMessage, res: ServerResponse) => Promise<void> };
+      const res = new ServerResponse(new IncomingMessage(new Socket()));
+      res.flushHeaders();
+
+      const req = createMockRequest({ body: '{}', contentType: 'application/json' });
+
+      await expect(tokenHandler(req, res)).rejects.toThrow("Invalid 'grant_type' type");
     });
 
     it.each([
@@ -1550,7 +1671,7 @@ describe.each([
 
       service.off(Events.BeforeTokenSigning, beforeTokenSigning);
 
-      assert400ProblemDetails(res, "Invalid client id in the 'Authorization' header: expected to be form-encoded");
+      assert400OAuthError(res, 'invalid_request', "Invalid client id in the 'Authorization' header: expected to be form-encoded");
       expect(beforeTokenSigning).not.toHaveBeenCalled();
     });
 
@@ -1598,12 +1719,10 @@ describe.each([
     });
 
     it('should reject a token request with a repeated client_id', async () => {
-      const res = await request(service.requestHandler)
-        .post('/token')
-        .type('form')
+      const res = await tokenRequest(service.requestHandler)
         .send('grant_type=client_credentials&client_id=first&client_id=second');
 
-      assert400ProblemDetails(res, "Invalid 'client_id' type");
+      assert400OAuthError(res, 'invalid_request', "Invalid 'client_id' type");
     });
 
     it('should handle client_credentials grant with no scope', async () => {

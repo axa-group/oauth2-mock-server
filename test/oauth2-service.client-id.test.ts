@@ -36,7 +36,10 @@ describe('tryExtractClientIdFrom', () => {
     const req = createTokenRequest({ client_id: 'from-body' }, basicAuth(sentClientId));
 
     expect(() => tryExtractClientIdFrom(req)).toThrow(
-      "Invalid client id in the 'Authorization' header: expected to be form-encoded",
+      expect.objectContaining({
+        error: 'invalid_request',
+        message: "Invalid client id in the 'Authorization' header: expected to be form-encoded",
+      }),
     );
   });
 

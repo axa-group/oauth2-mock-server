@@ -25,7 +25,7 @@ This file contains instructions for AI coding agents working in this repository.
 | `src/lib/oauth2-service.pkce.ts`          | PKCE utilities: `isValidPkceCodeVerifier`, `createPKCEVerifier`, `createPKCECodeChallenge` — not exported publicly                                                                                           |
 | `src/lib/oauth2-service.jwt-assertion.ts` | JWT Bearer assertion parsing: `parseJwtBearerAssertionPayload` — decodes the payload segment without verifying the signature; not exported publicly                                                          |
 | `src/lib/oauth2-server.ts`                | `OAuth2Server` — convenience façade; combines `HttpServer` + `OAuth2Service` + `OAuth2Issuer`                                                                                                                |
-| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAbsoluteUrl`, `assertIsAddressInfo`, `assertIsPlainObject` — not exported publicly                                       |
+| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAbsoluteUrl`, `assertIsAddressInfo`, `assertIsPlainObject`, `OAuthError`, `toOAuthErrorBody` — not exported publicly     |
 | `src/lib/types.ts`                        | Public types and interfaces (exported via barrel)                                                                                                                                                            |
 | `src/lib/types-internals.ts`              | Internal types (`JWKWithKid`, `AugmentedRequest`, `RouteHandler`, `InternalEvents`, `supportedPkceAlgorithms`) — **not** re-exported                                                                         |
 
@@ -133,7 +133,7 @@ Tests are the **behavioural contract** of this library and are more critical tha
 
 - Test files live in `test/` and mirror the `src/lib/` path (e.g., `src/lib/foo.ts` → `test/foo.test.ts`).
 - Reuse shared utilities — do not reinvent them:
-  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
+  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `assert400ProblemDetails`, `assert400OAuthError` (`/token` rejections), `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
   - `test/lib/cli-fake-runner.ts`: `exec(args)` — runs `cli()` with captured stdout/stderr; use in CLI tests
   - `test/keys/index.ts`: `getParsedKey(filename)` loader for the JSON key fixture files in the same directory (`test-rs256-key.json`, `test-es256-key.json`, `test-eddsa-key.json`, `test-ed25519-key.json`, `test-mldsa65-key.json`)
 - **Runtime-dependent algorithms (ML-DSA).** Node.js 22 WebCrypto lacks ML-DSA; Node.js 24+ supports it, and CI runs the suite on both. Compute `const isMlDsaSupported = await isMlDsaSupportedByRuntime();` at the top of the test file. Gate the supported path with `describe.runIf(isMlDsaSupported)` and assert the rejection under `describe.skipIf(isMlDsaSupported)`. Keep runtime detection out of `src/`.

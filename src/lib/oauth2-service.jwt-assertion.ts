@@ -16,9 +16,9 @@
 /** @module lib/oauth2-service.jwt-assertion */
 
 import { Buffer } from 'node:buffer';
-import { AssertionError } from 'node:assert';
 
-import { assertIsPlainObject, assertIsString } from './assertions';
+import { OAuthError } from './assertions';
+import { isPlainObject } from './is-plain-object';
 
 export const jwtBearerGrantType = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 
@@ -40,9 +40,10 @@ export function parseJwtBearerAssertionPayload(
   const encodedPayload = assertion.split('.').at(1);
 
   if (encodedPayload === undefined) {
-    throw new AssertionError({
-      message: "Invalid 'assertion' format: expected at least header.payload",
-    });
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' format: expected at least header.payload",
+    );
   }
 
   const decodedPayload = Buffer.from(encodedPayload, 'base64url').toString(
@@ -53,20 +54,25 @@ export function parseJwtBearerAssertionPayload(
   try {
     payload = JSON.parse(decodedPayload) as unknown;
   } catch {
-    throw new AssertionError({
-      message: "Invalid 'assertion' payload: malformed JSON",
-    });
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' payload: malformed JSON",
+    );
   }
 
-  assertIsPlainObject(
-    payload,
-    "Invalid 'assertion' payload: expected an object",
-  );
+  if (!isPlainObject(payload)) {
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' payload: expected an object",
+    );
+  }
 
-  assertIsString(
-    payload['sub'],
-    "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
-  );
+  if (typeof payload['sub'] !== 'string') {
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
+    );
+  }
 
   return payload as JwtBearerAssertionPayload;
 }
