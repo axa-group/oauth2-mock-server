@@ -1438,7 +1438,7 @@ describe.each([
       await tokenRequest(service.requestHandler).send(body).expect(200);
       const res = await tokenRequest(service.requestHandler).send(body);
 
-      assert400OAuthError(res, 'invalid_grant', 'code_challenge required');
+      assert400OAuthError(res, 'invalid_grant', 'code already used');
     });
 
     it.each([
@@ -1466,6 +1466,121 @@ describe.each([
         .send({ grant_type: 'refresh_token', code_verifier: createPKCEVerifier() });
 
       expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code_verifier: '' }],
+    ])('should reject a PKCE code redeemed with a %s code_verifier, without consuming it', async (_case, parameters) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+      };
+
+      const res = await tokenRequest(service.requestHandler).send({ ...body, ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code_verifier required');
+
+      await tokenRequest(service.requestHandler)
+        .send({ ...body, code_verifier: verifier })
+        .expect(200);
+    });
+
+    it.each([
+      ['a successful', (verifier: string) => verifier, 200],
+      ['a mismatching', () => createPKCEVerifier(), 400],
+      ['an invalid', () => 'invalid', 400],
+    ])('should reject a PKCE code redeemed without its code_verifier after %s attempt', async (_case, firstVerifierFrom, firstStatus) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+      };
+
+      const firstRes = await tokenRequest(service.requestHandler)
+        .send({ ...body, code_verifier: firstVerifierFrom(verifier) });
+      expect(firstRes.status).toBe(firstStatus);
+
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, 'invalid_grant', 'code already used');
+    });
+
+    it.each([
+      'client_credentials',
+      'password',
+      'refresh_token',
+    ])('should ignore a PKCE code sent with another grant type (%s)', async (grantType) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const code = getCode(resAuth);
+      async function statusOf(parameters: object): Promise<number> {
+        const res = await tokenRequest(service.requestHandler).send({ code, ...parameters });
+        return res.status;
+      }
+
+      // Pending code: ignored, and not consumed
+      expect(await statusOf({ grant_type: grantType })).toBe(200);
+      expect(await statusOf({ grant_type: grantType, code_verifier: verifier })).toBe(200);
+      expect(await statusOf({ grant_type: 'authorization_code', code_verifier: verifier })).toBe(200);
+
+      // Redeemed code
+      expect(await statusOf({ grant_type: grantType })).toBe(200);
+      expect(await statusOf({ grant_type: grantType, code_verifier: verifier })).toBe(200);
+    });
+
+    it.each([
+      'password',
+      'refresh_token',
+    ])('should keep the nonce of a code sent with another grant type (%s)', async (grantType) => {
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          nonce: 'nonce123',
+        });
+
+      const code = getCode(resAuth);
+      async function idTokenPayloadOf(grant_type: string) {
+        const res = await tokenRequest(service.requestHandler).send({ grant_type, code }).expect(200);
+        const { id_token } = res.body as { id_token: string };
+        const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+        return payload;
+      }
+
+      expect(await idTokenPayloadOf(grantType)).not.toHaveProperty('nonce');
+      expect(await idTokenPayloadOf('authorization_code')).toHaveProperty('nonce', 'nonce123');
     });
 
     it.each([

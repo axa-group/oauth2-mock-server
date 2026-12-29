@@ -131,6 +131,7 @@ export class OAuth2Service extends EventEmitter {
   #requestHandler: RequestListener;
   #nonce: Record<string, string>;
   #codeChallenges: Map<string, CodeChallenge>;
+  #consumedPkceCodes = new Set<string>();
   #endpoints: OAuth2Endpoints;
   #routes = new Map<string, RouteHandler>();
 
@@ -388,6 +389,7 @@ export class OAuth2Service extends EventEmitter {
       throw new OAuthError('invalid_grant', 'code_challenge required');
     }
     this.#codeChallenges.delete(code);
+    this.#consumedPkceCodes.add(code);
     if (!isValidPkceCodeVerifier(verifier)) {
       throw new OAuthError(
         'invalid_grant',
@@ -406,6 +408,27 @@ export class OAuth2Service extends EventEmitter {
     }
   }
 
+  private async assertValidAuthorizationCode(
+    reqBody: TokenRequest,
+  ): Promise<void> {
+    if (!('code' in reqBody)) {
+      throw new OAuthError('invalid_request', 'code required');
+    }
+
+    if (this.#consumedPkceCodes.has(reqBody.code)) {
+      throw new OAuthError('invalid_grant', 'code already used');
+    }
+
+    if ('code_verifier' in reqBody) {
+      await this.assertValidPkce(reqBody.code, reqBody.code_verifier);
+      return;
+    }
+
+    if (this.#codeChallenges.has(reqBody.code)) {
+      throw new OAuthError('invalid_request', 'code_verifier required');
+    }
+  }
+
   private async buildIdTokens(
     req: AugmentedRequest,
     reqBody: TokenRequest,
@@ -416,7 +439,11 @@ export class OAuth2Service extends EventEmitter {
 
     const xfn: JwtTransform = (_header, payload) => {
       Object.assign(payload, { sub: 'johndoe', aud: clientId });
-      if (reqBody.code !== undefined && reqBody.code in this.#nonce) {
+      if (
+        reqBody.grant_type === 'authorization_code' &&
+        reqBody.code !== undefined &&
+        reqBody.code in this.#nonce
+      ) {
         Object.assign(payload, { nonce: this.#nonce[reqBody.code] });
         // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
         delete this.#nonce[reqBody.code];
@@ -445,12 +472,8 @@ export class OAuth2Service extends EventEmitter {
 
     let transform: JwtTransform;
 
-    if (reqBody.grant_type === 'authorization_code' && !('code' in reqBody)) {
-      throw new OAuthError('invalid_request', 'code required');
-    }
-
-    if ('code_verifier' in reqBody && 'code' in reqBody) {
-      await this.assertValidPkce(reqBody.code, reqBody.code_verifier);
+    if (reqBody.grant_type === 'authorization_code') {
+      await this.assertValidAuthorizationCode(reqBody);
     }
 
     let { scope } = reqBody;

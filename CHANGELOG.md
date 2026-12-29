@@ -16,10 +16,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Empty parameters of token requests are now treated as omitted, and are no longer exposed to the event handlers through `req.body`
 - The token endpoint now rejects an `authorization_code` request without a `code`
 - The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
+- The token endpoint now rejects a code issued with a PKCE `code_challenge` when the `code_verifier` is missing
 
 ### Fixed
 
 - Token requests whose `client_id` is not a string are now answered with a 400
+- The token endpoint now ignores `code` and `code_verifier` for grants other than `authorization_code`
 
 ## [9.5.1](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.0...v9.5.1) — 2027-01-01
 
