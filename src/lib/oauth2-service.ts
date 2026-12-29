@@ -205,6 +205,18 @@ export class OAuth2Service extends EventEmitter {
       );
     }
 
+    if (path.startsWith('//')) {
+      throw new Error(
+        `Invalid path: '${path}'. Path should not start with a double forward slash ('//').`,
+      );
+    }
+
+    if (path.startsWith('/\\')) {
+      throw new Error(
+        `Invalid path: '${path}'. Path should not start with a forward slash followed by a backslash.`,
+      );
+    }
+
     const key = `${method}:${normalizePath(path)}`;
 
     if (this.#routes.has(key)) {

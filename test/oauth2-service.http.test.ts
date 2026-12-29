@@ -33,6 +33,10 @@ describe('normalizePath', () => {
   it('preserves root path', () => {
     expect(normalizePath('/')).toBe('/');
   });
+
+  it('extracts the path from an absolute url', () => {
+    expect(normalizePath('http://example.com/jwks')).toBe('/jwks');
+  });
 });
 
 describe('urlCombine', () => {
@@ -268,6 +272,28 @@ describe('dispatch', () => {
 
     expect(res.headers['access-control-allow-methods']).toBe('GET');
     expect(res.headers['access-control-allow-headers']).toBe('x-allowed');
+  });
+
+  it.each(['//', '//?key=val', '//route', '//anything/route'])('should answer 404 to a path starting with a double slash (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const listener = buildListener(new Map([['GET:/', handler], ['GET:/route', handler]]), () => undefined);
+
+    await request(listener).get(path).expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each(['/\\', '/\\[', '/\\route', '/\\anything/route'])('should answer 404 to a path starting with a slash and a backslash (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const routes = new Map([['GET:/', handler], ['GET:/route', handler]]);
+    const listener = buildListener(routes, (req) => {
+      // Set here, as supertest replaces backslashes with forward slashes.
+      req.url = path;
+    });
+
+    await request(listener).get('/').expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('should not invoke the route handler when the hook ends the response', async () => {

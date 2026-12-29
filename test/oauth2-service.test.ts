@@ -32,6 +32,12 @@ describe('OAuth2Service endpoint validation', () => {
       'All endpoint paths must start with a forward slash. Invalid endpoints: "token": "invalid-token", "jwks": "invalid-jwks"'
     );
   });
+
+  it('should reject an endpoint starting with a double slash', () => {
+    expect(() => new OAuth2Service(new OAuth2Issuer(), { token: '//oauth/token' })).toThrow(
+      "Invalid path: '//oauth/token'. Path should not start with a double forward slash ('//')."
+    );
+  });
 });
 
 describe.each([
@@ -1539,6 +1545,18 @@ describe.each([
               "Invalid path: 'custom'. Path should start with a forward slash ('/').",
           }),
         );
+      });
+
+      it.each(['//', '//custom', '//api/custom'])('should throw an error when trying to add a route with a path starting with a double slash (%s)', (path) => {
+        expect(() => {
+          serv.addRoute('GET', path, (_req, res) => { res.end(''); });
+        }).toThrow(`Invalid path: '${path}'. Path should not start with a double forward slash ('//').`);
+      });
+
+      it.each(['/\\', '/\\custom', '/\\api/custom'])('should throw an error when trying to add a route with a path starting with a slash and a backslash (%s)', (path) => {
+        expect(() => {
+          serv.addRoute('GET', path, (_req, res) => { res.end(''); });
+        }).toThrow(`Invalid path: '${path}'. Path should not start with a forward slash followed by a backslash.`);
       });
 
       it('should throw when colliding with a built-in route', () => {

@@ -329,6 +329,15 @@ export async function dispatch(
     return;
   }
 
+  // Joining a base URL ending with a slash to a path gives a path such as
+  // //tenant/token. The URL parser would mistake "tenant" for a host name, and the
+  // request would reach /token. The parser also handles backslashes like forward
+  // slashes.
+  if (req.url?.startsWith('//') || req.url?.startsWith('/\\')) {
+    sendEmpty(res, 404);
+    return;
+  }
+
   // Mimics Express default lenient routing behavior (trailing slashes are ignored)
   const pathname = normalizePath(req.url ?? '/');
 
