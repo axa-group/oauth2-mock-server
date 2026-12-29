@@ -301,6 +301,7 @@ export class OAuth2Service extends EventEmitter {
         'client_credentials',
         'authorization_code',
         'password',
+        'refresh_token',
         jwtBearerGrantType,
       ],
       token_endpoint_auth_signing_alg_values_supported: ['RS256'],

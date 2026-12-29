@@ -133,6 +133,7 @@ describe.each([
           'client_credentials',
           'authorization_code',
           'password',
+          'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
         ],
         token_endpoint_auth_signing_alg_values_supported: ['RS256'],

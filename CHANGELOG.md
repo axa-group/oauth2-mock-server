@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Fixed
 
 - CORS pre-flight responses now allow every HTTP method supported by `addRoute()` and any requested header
+- The OpenID discovery document now lists `refresh_token` in `grant_types_supported`
 
 ## [9.5.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.4.0...v9.5.0) — 2026-12-15
 
