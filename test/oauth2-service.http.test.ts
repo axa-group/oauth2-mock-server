@@ -231,6 +231,45 @@ describe('dispatch', () => {
     expect(res.headers).not.toHaveProperty('access-control-allow-headers');
   });
 
+  it('should allow every supported method and the requested headers on pre-flight requests', async () => {
+    const listener = buildListener(new Map(), () => undefined);
+
+    const res = await request(listener)
+      .options('/route')
+      .set('Access-Control-Request-Method', 'PUT')
+      .set('Access-Control-Request-Headers', 'x-custom, dpop')
+      .expect(204);
+
+    expect(res.headers['access-control-allow-origin']).toBe('*');
+    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, PATCH, OPTIONS');
+    expect(res.headers['access-control-allow-headers']).toBe('x-custom, dpop');
+    expect(res.headers['vary']).toBe('Access-Control-Request-Headers');
+  });
+
+  it('should allow the default headers on pre-flight requests which do not ask for any', async () => {
+    const listener = buildListener(new Map(), () => undefined);
+
+    const res = await request(listener).options('/route').expect(204);
+
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type, Authorization');
+    expect(res.headers['vary']).toBe('Access-Control-Request-Headers');
+  });
+
+  it('should let the hook override the CORS headers of pre-flight requests', async () => {
+    const listener = buildListener(new Map(), (_req, res) => {
+      res.setHeader('Access-Control-Allow-Methods', 'GET');
+      res.setHeader('Access-Control-Allow-Headers', 'x-allowed');
+    });
+
+    const res = await request(listener)
+      .options('/route')
+      .set('Access-Control-Request-Headers', 'x-custom')
+      .expect(204);
+
+    expect(res.headers['access-control-allow-methods']).toBe('GET');
+    expect(res.headers['access-control-allow-headers']).toBe('x-allowed');
+  });
+
   it('should not invoke the route handler when the hook ends the response', async () => {
     const handler = vi.fn<RouteHandler>();
     const routes = new Map([['GET:/route', handler]]);

@@ -21,6 +21,7 @@ import { AssertionError } from 'node:assert';
 import { isPlainObject } from './is-plain-object';
 import { assertIsString } from './assertions';
 import type { AugmentedRequest, OAuth2Endpoints, RouteHandler } from './types';
+import { supportedHttpMethods } from './types';
 import type { ProblemDetails } from './types-internals';
 
 /**
@@ -180,10 +181,30 @@ export function parseQuery(
   return urlSearchParamsToRecord(url.searchParams);
 }
 
-function applyCorsHeaders(res: ServerResponse): void {
+const corsAllowedMethods = [...supportedHttpMethods, 'OPTIONS'].join(', ');
+
+function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  if (req.method === 'OPTIONS') {
+    applyPreflightCorsHeaders(req, res);
+  }
+}
+
+// Browsers only read the allowed methods and headers from pre-flight responses.
+function applyPreflightCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+): void {
+  res.setHeader('Access-Control-Allow-Methods', corsAllowedMethods);
+  res.setHeader('Vary', 'Access-Control-Request-Headers');
+
+  const requestedHeaders = req.headers['access-control-request-headers'];
+  if (requestedHeaders !== undefined) {
+    res.setHeader('Access-Control-Allow-Headers', requestedHeaders);
+  }
 }
 
 function ensureHeadersNotSent(res: ServerResponse, cause?: unknown): void {
@@ -293,7 +314,7 @@ export async function dispatch(
   res: ServerResponse,
   beforeRequestRouting: (req: IncomingMessage, res: ServerResponse) => void,
 ): Promise<void> {
-  applyCorsHeaders(res);
+  applyCorsHeaders(req, res);
 
   beforeRequestRouting(req, res);
 
