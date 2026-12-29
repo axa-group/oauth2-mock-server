@@ -218,6 +218,27 @@ function ensureHeadersNotSent(res: ServerResponse, cause?: unknown): void {
   });
 }
 
+function sendContent(
+  res: ServerResponse,
+  content: string,
+  status: number,
+  contentType: string,
+): void {
+  ensureHeadersNotSent(res);
+
+  res.statusCode = status;
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Length', Buffer.byteLength(content));
+
+  // A response to a HEAD request has the headers of the GET one, but no body.
+  if (res.req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  res.end(content);
+}
+
 /**
  * Sends a JSON response.
  * @param res The server response object.
@@ -231,13 +252,16 @@ export function sendJson(
   status = 200,
   contentType = 'application/json; charset=utf-8',
 ): void {
-  ensureHeadersNotSent(res);
+  sendContent(res, JSON.stringify(body), status, contentType);
+}
 
-  const content = JSON.stringify(body);
-  res.statusCode = status;
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Content-Length', Buffer.byteLength(content));
-  res.end(content);
+/**
+ * Sends a 200 plain text response.
+ * @param res The server response object.
+ * @param text The text to send.
+ */
+export function sendText(res: ServerResponse, text: string): void {
+  sendContent(res, text, 200, 'text/plain; charset=utf-8');
 }
 
 /**
@@ -302,6 +326,7 @@ export function errorHandler(err: unknown, res: ServerResponse): void {
  * Dispatches an incoming request to the matching route handler.
  * Applies CORS headers, invokes the `beforeRequestRouting` hook, handles OPTIONS pre-flight,
  * normalises the path, and returns 404 when no route matches.
+ * `HEAD` requests are routed to the matching `GET` handler.
  * Routing is skipped when the hook ends the response.
  * @param routes A map of `"METHOD:path"` keys to route handler functions.
  * @param req The incoming HTTP request.
@@ -341,7 +366,9 @@ export async function dispatch(
   // Mimics Express default lenient routing behavior (trailing slashes are ignored)
   const pathname = normalizePath(req.url ?? '/');
 
-  const handler = routes.get(`${req.method}:${pathname}`);
+  // HEAD requests are answered by the GET handlers.
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  const handler = routes.get(`${method}:${pathname}`);
 
   if (handler === undefined) {
     sendEmpty(res, 404);

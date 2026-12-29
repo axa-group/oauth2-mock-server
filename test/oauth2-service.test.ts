@@ -1,4 +1,4 @@
-import { IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import qs from 'node:querystring';
 import { AssertionError } from 'node:assert';
 
@@ -1330,6 +1330,32 @@ describe.each([
         .send('{bad json}');
 
       assert400ProblemDetails(res, 'Malformed JSON payload');
+    });
+
+    it.each([
+      '/jwks',
+      '/.well-known/openid-configuration',
+    ])('should answer a HEAD request with the headers of the GET response (%s)', async (path) => {
+      const getResponse = await request(service.requestHandler).get(path).expect(200);
+      const headResponse = await request(service.requestHandler).head(path).expect(200);
+
+      expect(headResponse.headers['content-type']).toBe(getResponse.headers['content-type']);
+      expect(headResponse.headers['content-length']).toBe(getResponse.headers['content-length']);
+      expect(headResponse.text).toBeUndefined();
+    });
+
+    it.each([
+      '/jwks',
+      '/.well-known/openid-configuration',
+      '/userinfo',
+      '/endsession',
+    ])('should answer a HEAD request on a server rejecting non standard body writes (%s)', async (path) => {
+      const server = createServer({ rejectNonStandardBodyWrites: true }, service.requestHandler);
+
+      const res = await request(server).head(path).expect(200);
+
+      expect(Number(res.headers['content-length'])).toBeGreaterThan(0);
+      expect(res.text).toBeUndefined();
     });
 
     it('should return 400 when the authorize endpoint is called without redirect_uri', async () => {

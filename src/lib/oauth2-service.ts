@@ -67,6 +67,7 @@ import {
   sendEmpty,
   sendJson,
   sendRedirect,
+  sendText,
   urlCombine,
 } from './oauth2-service.http';
 import {
@@ -639,9 +640,7 @@ export class OAuth2Service extends EventEmitter {
     assertIsStringOrUndefined(uri, 'Invalid post_logout_redirect_uri type');
 
     if (!uri) {
-      res.statusCode = 200;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.end('Logout successful');
+      sendText(res, 'Logout successful');
       return;
     }
 

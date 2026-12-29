@@ -1,5 +1,6 @@
 import { AssertionError } from 'node:assert';
 import {
+  createServer,
   IncomingMessage,
   ServerResponse,
   type RequestListener,
@@ -15,6 +16,8 @@ import {
   normalizePath,
   parseBody,
   parseQuery,
+  sendJson,
+  sendText,
   urlCombine,
 } from '../src/lib/oauth2-service.http';
 import type { RouteHandler } from '../src/lib/types';
@@ -178,6 +181,32 @@ describe('errorHandler', () => {
   });
 });
 
+describe('sendJson', () => {
+  it('should answer a HEAD request on a server rejecting non standard body writes', async () => {
+    const server = createServer({ rejectNonStandardBodyWrites: true }, (_req, res) => {
+      sendJson(res, { foo: 'bar' });
+    });
+
+    const res = await request(server).head('/').expect(200);
+
+    expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
+    expect(res.headers['content-length']).toBe('13');
+    expect(res.text).toBeUndefined();
+  });
+});
+
+describe('sendText', () => {
+  it('should send the text with its headers', async () => {
+    const res = await request(createServer((_req, res) => { sendText(res, 'héllo'); }))
+      .get('/')
+      .expect(200);
+
+    expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+    expect(res.headers['content-length']).toBe('6');
+    expect(res.text).toBe('héllo');
+  });
+});
+
 describe('dispatch', () => {
   const corsHeaders = {
     'access-control-allow-origin': '*',
@@ -292,6 +321,30 @@ describe('dispatch', () => {
     });
 
     await request(listener).get('/').expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('should route a HEAD request to the matching GET handler, without sending the body', async () => {
+    const handler = vi.fn<RouteHandler>((_req, res) => {
+      res.setHeader('x-custom', 'value');
+      res.end('body');
+    });
+    const listener = buildListener(new Map([['GET:/route', handler]]), () => undefined);
+
+    const res = await request(listener).head('/route').expect(200);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0]?.[0].method).toBe('HEAD');
+    expect(res.headers['x-custom']).toBe('value');
+    expect(res.text).toBeUndefined();
+  });
+
+  it.each(['/post-only', '/unknown'])('should answer 404 to a HEAD request without a matching GET route (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const listener = buildListener(new Map([['POST:/post-only', handler]]), () => undefined);
+
+    await request(listener).head(path).expect(404);
 
     expect(handler).not.toHaveBeenCalled();
   });
