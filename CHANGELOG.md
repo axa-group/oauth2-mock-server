@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Added
 
 - `tryExtractClientIdFrom()` returns the client ID of a token request, for use in the `BeforeTokenSigning` and `BeforeResponse` event handlers
+- The token endpoint now issues ID-JAGs through the token exchange grant (experimental)
 - The authorization and userinfo endpoints now also accept `POST` requests, as required by [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
 
 ### Changed

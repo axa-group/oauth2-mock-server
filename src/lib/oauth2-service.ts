@@ -80,7 +80,11 @@ import {
 } from './oauth2-service.pkce';
 import {
   buildAccessTokenClaims,
+  createIdJagTransform,
   idJagGrantProfile,
+  idJagTokenType,
+  idJagTtl,
+  tokenExchangeGrantType,
 } from './oauth2-service.id-jag';
 import { jwtBearerGrantType } from './oauth2-service.jwt-assertion';
 
@@ -111,6 +115,25 @@ function assertNotRedeemed(issuedCode: IssuedCode): void {
   if (issuedCode.isRedeemed) {
     throw new OAuthError('invalid_grant', 'code already used');
   }
+}
+
+// RFC 6749, section 5.2: a client which failed to authenticate through the
+// `Authorization` header is told which scheme to use.
+function sendTokenError(
+  req: IncomingMessage,
+  res: ServerResponse,
+  err: AssertionError,
+): void {
+  const body = toOAuthErrorBody(err);
+  const isUnauthorized =
+    body.error === 'invalid_client' && req.headers.authorization !== undefined;
+
+  if (isUnauthorized) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="oauth2-mock-server"');
+  }
+
+  disableCaching(res);
+  sendJson(res, body, isUnauthorized ? 401 : 400);
 }
 
 function setAuthorizeError(
@@ -370,8 +393,10 @@ export class OAuth2Service extends EventEmitter {
         'password',
         'refresh_token',
         jwtBearerGrantType,
+        tokenExchangeGrantType,
       ],
       authorization_grant_profiles_supported: [idJagGrantProfile],
+      identity_chaining_requested_token_types_supported: [idJagTokenType],
       token_endpoint_auth_signing_alg_values_supported: [...supportedAlgs],
       response_modes_supported: ['query'],
       id_token_signing_alg_values_supported: this.idTokenSigningAlgorithms(),
@@ -494,7 +519,9 @@ export class OAuth2Service extends EventEmitter {
     req.body = reqBody;
 
     // Reject a malformed client id before an authorization code gets redeemed.
-    tryExtractClientIdFrom(req as unknown as TokenRequestIncomingMessage);
+    const clientId = tryExtractClientIdFrom(
+      req as unknown as TokenRequestIncomingMessage,
+    );
 
     let transform: JwtTransform;
 
@@ -537,6 +564,9 @@ export class OAuth2Service extends EventEmitter {
         };
         break;
       }
+      case tokenExchangeGrantType:
+        transform = createIdJagTransform(reqBody, clientId);
+        break;
       default:
         throw new OAuthError('unsupported_grant_type', 'Invalid grant type');
     }
@@ -556,13 +586,13 @@ export class OAuth2Service extends EventEmitter {
         throw err;
       }
 
-      disableCaching(res);
-      sendJson(res, toOAuthErrorBody(err), 400);
+      sendTokenError(req, res, err);
       return;
     }
 
     const { reqBody, scope, transform } = tokenRequest;
-    const tokenTtl = defaultTokenTtl;
+    const isIdJagRequest = reqBody.grant_type === tokenExchangeGrantType;
+    const tokenTtl = isIdJagRequest ? idJagTtl : defaultTokenTtl;
 
     disableCaching(res);
 
@@ -578,6 +608,12 @@ export class OAuth2Service extends EventEmitter {
       expires_in: tokenTtl,
       scope,
     };
+
+    if (isIdJagRequest) {
+      // RFC 8693, section 2.2.1: the issued token is not an access token.
+      resBody['issued_token_type'] = idJagTokenType;
+      resBody['token_type'] = 'N_A';
+    }
 
     if (grantsIssuingIdToken.has(reqBody.grant_type)) {
       const { id_token, refresh_token } = await this.buildIdTokens(

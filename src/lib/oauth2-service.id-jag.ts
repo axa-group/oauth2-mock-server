@@ -15,14 +15,33 @@
 
 /** @module lib/oauth2-service.id-jag */
 
+import { randomUUID } from 'node:crypto';
+
 import { assertIsRequestString, OAuthError } from './assertions';
 import {
   parseJwtBearerAssertionPayload,
   tryDecodeJwtHeader,
+  tryDecodeJwtPayload,
 } from './oauth2-service.jwt-assertion';
-import type { TokenRequest } from './types';
+import type { JwtTransform, TokenRequest } from './types';
 
 export const idJagGrantProfile = 'urn:ietf:params:oauth:grant-profile:id-jag';
+
+export const tokenExchangeGrantType =
+  'urn:ietf:params:oauth:grant-type:token-exchange';
+
+export const idJagTokenType = 'urn:ietf:params:oauth:token-type:id-jag';
+
+/** Lifetime of the issued ID-JAGs, in seconds. */
+export const idJagTtl = 300;
+
+const idTokenType = 'urn:ietf:params:oauth:token-type:id_token';
+
+const supportedSubjectTokenTypes: unknown[] = [
+  idTokenType,
+  'urn:ietf:params:oauth:token-type:refresh_token',
+  'urn:ietf:params:oauth:token-type:saml2',
+];
 
 const idJagJwtType = 'oauth-id-jag+jwt';
 
@@ -159,6 +178,116 @@ function selectResources(requested: string[], granted: string[]): string[] {
   }
 
   return requested.length > 0 ? requested : granted;
+}
+
+interface Subject {
+  sub: string;
+  email?: string;
+}
+
+function readIdToken(idToken: string): Subject {
+  const header = tryDecodeJwtHeader(idToken);
+  const payload = tryDecodeJwtPayload(idToken);
+
+  if (header === undefined || payload === undefined) {
+    throw new OAuthError(
+      'invalid_request',
+      "Invalid 'subject_token': expected a JWT",
+    );
+  }
+
+  const { typ } = header;
+  if (typ !== undefined && normalizeJwtType(typ) !== 'jwt') {
+    throw new OAuthError(
+      'invalid_request',
+      "Invalid 'subject_token': its type is not the one of an ID token",
+    );
+  }
+
+  const { sub, email } = payload;
+  assertIsRequestString(
+    sub,
+    'invalid_request',
+    "Invalid 'subject_token': 'sub' claim is expected to be a string",
+  );
+
+  if (email === undefined) {
+    return { sub };
+  }
+
+  assertIsRequestString(
+    email,
+    'invalid_request',
+    "Invalid 'subject_token': 'email' claim is expected to be a string",
+  );
+
+  return { sub, email };
+}
+
+function readSubject(reqBody: TokenRequest): Subject {
+  const { subject_token, subject_token_type } = reqBody;
+
+  if (!supportedSubjectTokenTypes.includes(subject_token_type)) {
+    throw new OAuthError(
+      'invalid_request',
+      "Unsupported 'subject_token_type': expected an ID token, a refresh token or a SAML 2.0 assertion",
+    );
+  }
+
+  assertIsRequestString(
+    subject_token,
+    'invalid_request',
+    "Invalid 'subject_token' type",
+  );
+
+  // The other tokens are opaque: they carry no user this server could read.
+  return subject_token_type === idTokenType
+    ? readIdToken(subject_token)
+    : { sub: 'johndoe' };
+}
+
+/**
+ * Validates a token exchange request, and prepares the ID-JAG to issue.
+ * @param reqBody The body of the token request.
+ * @param clientId The client id of the token request, if any.
+ * @returns The transform setting the type and the claims of the ID-JAG.
+ */
+export function createIdJagTransform(
+  reqBody: TokenRequest,
+  clientId: string | undefined,
+): JwtTransform {
+  if (!clientId) {
+    throw new OAuthError(
+      'invalid_client',
+      'An ID-JAG can only be issued to an identified client',
+    );
+  }
+
+  if (reqBody.requested_token_type !== idJagTokenType) {
+    throw new OAuthError(
+      'invalid_request',
+      "Unsupported 'requested_token_type': only ID-JAGs can be issued",
+    );
+  }
+
+  assertIsRequestString(
+    reqBody.audience,
+    'invalid_request',
+    "Invalid 'audience': expected exactly one",
+  );
+
+  const claims = {
+    ...readSubject(reqBody),
+    aud: reqBody.audience,
+    client_id: clientId,
+    scope: formatScopes(parseScopes(reqBody.scope, 'invalid_scope')),
+    resource: toClaim(parseResources(reqBody.resource, 'invalid_target')),
+  };
+
+  return (header, payload) => {
+    header['typ'] = idJagJwtType;
+    Object.assign(payload, claims, { jti: randomUUID() });
+  };
 }
 
 function buildClaimsFromIdJag(

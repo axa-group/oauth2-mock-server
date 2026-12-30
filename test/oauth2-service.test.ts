@@ -182,8 +182,10 @@ describe.each([
           'password',
           'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          'urn:ietf:params:oauth:grant-type:token-exchange',
         ],
         authorization_grant_profiles_supported: ['urn:ietf:params:oauth:grant-profile:id-jag'],
+        identity_chaining_requested_token_types_supported: ['urn:ietf:params:oauth:token-type:id-jag'],
         token_endpoint_auth_signing_alg_values_supported: [
           'RS256',
           'RS384',
@@ -2063,6 +2065,7 @@ describe.each([
       ['refresh_token', { refresh_token: 'made-up' }],
       ['authorization_code', { code: 'made-up' }],
       ['urn:ietf:params:oauth:grant-type:jwt-bearer', { assertion: createJwtAssertion({ sub: 'the-subject' }) }],
+      ['urn:ietf:params:oauth:grant-type:token-exchange', {}],
     ])('should reject a client id which is not form-encoded in the Basic header (%s)', async (grant_type, parameters) => {
       const beforeTokenSigning = vi.fn();
       service.once(Events.BeforeTokenSigning, beforeTokenSigning);

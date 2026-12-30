@@ -1,17 +1,23 @@
 import { Buffer } from 'node:buffer';
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 
-import { OAuth2Issuer, OAuth2Service } from '../src';
-import type { TokenRequest } from '../src';
+import { Events, OAuth2Issuer, OAuth2Server, OAuth2Service } from '../src';
+import type { MutableToken, Payload, TokenRequest } from '../src';
 import { OAuthError } from '../src/lib/assertions';
-import { buildAccessTokenClaims, isIdJag, parseResources, parseScopes } from '../src/lib/oauth2-service.id-jag';
+import { buildAccessTokenClaims, createIdJagTransform, isIdJag, parseResources, parseScopes } from '../src/lib/oauth2-service.id-jag';
 
 import * as testKeys from './keys';
 import { assert400OAuthError, createJwtAssertion, verifyTokenWithKey } from './lib/test_helpers';
 
 const jwtBearer = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+const tokenExchange = 'urn:ietf:params:oauth:grant-type:token-exchange';
+const idJagTokenType = 'urn:ietf:params:oauth:token-type:id-jag';
+const idTokenType = 'urn:ietf:params:oauth:token-type:id_token';
+const refreshTokenType = 'urn:ietf:params:oauth:token-type:refresh_token';
+const saml2TokenType = 'urn:ietf:params:oauth:token-type:saml2';
 const idJagHeader = { typ: 'oauth-id-jag+jwt' };
 const minimalIdJag = { sub: 'alice', client_id: 'my-client' };
 
@@ -22,8 +28,24 @@ function createIdJag(claims: Record<string, unknown> = {}): string {
   return createJwtAssertion({ ...minimalIdJag, ...claims }, idJagHeader);
 }
 
+function createRawJwt(header: unknown, payload: unknown): string {
+  const segments = [header, payload].map((segment) => Buffer.from(JSON.stringify(segment)).toString('base64url'));
+  return segments.join('.');
+}
+
 function redeemRequest(parameters: Partial<TokenRequest> = {}): TokenRequest {
   return { grant_type: jwtBearer, ...parameters };
+}
+
+function exchangeRequest(parameters: Record<string, unknown> = {}): TokenRequest {
+  return {
+    grant_type: tokenExchange,
+    requested_token_type: idJagTokenType,
+    audience: 'https://other.example/',
+    subject_token: createJwtAssertion({ sub: 'alice' }),
+    subject_token_type: idTokenType,
+    ...parameters,
+  };
 }
 
 function catchOAuthError(action: () => unknown): OAuthError {
@@ -221,10 +243,125 @@ describe('buildAccessTokenClaims', () => {
   });
 });
 
+describe('createIdJagTransform', () => {
+  function buildIdJag(reqBody: TokenRequest): MutableToken {
+    const token: MutableToken = { header: { kid: 'kid' }, payload: { iss: 'iss', iat: 1, exp: 2, nbf: 0 } };
+    createIdJagTransform(reqBody, 'my-client')(token.header, token.payload);
+    return token;
+  }
+
+  function buildIdJagPayload(parameters: Record<string, unknown>): Payload {
+    return buildIdJag(exchangeRequest(parameters)).payload;
+  }
+
+  it('should set the type and the claims of the ID-JAG', () => {
+    const { header, payload } = buildIdJag(exchangeRequest({ scope: 'read write' }));
+
+    expect(header['typ']).toBe('oauth-id-jag+jwt');
+    expect(payload).toEqual({
+      iss: 'iss',
+      iat: 1,
+      exp: 2,
+      nbf: 0,
+      sub: 'alice',
+      aud: 'https://other.example/',
+      client_id: 'my-client',
+      scope: 'read write',
+      jti: expect.any(String),
+    });
+  });
+
+  it('should give each ID-JAG its own identifier', () => {
+    expect(buildIdJagPayload({})['jti']).not.toBe(buildIdJagPayload({})['jti']);
+  });
+
+  it.each([
+    ['with', 'alice@example.com'],
+    ['without', undefined],
+  ])('should copy the email of the ID token (%s one)', (_description, email) => {
+    const subject_token = createJwtAssertion({ sub: 'alice', email });
+
+    expect(buildIdJagPayload({ subject_token })['email']).toBe(email);
+  });
+
+  it.each([
+    ['a refresh token', refreshTokenType],
+    ['a SAML assertion', saml2TokenType],
+  ])('should describe the default user for %s', (_description, subject_token_type) => {
+    const payload = buildIdJagPayload({ subject_token: 'opaque', subject_token_type });
+
+    expect(payload['sub']).toBe('johndoe');
+  });
+
+  it.each(['JWT', 'jwt', 'application/jwt'])('should accept an ID token of the %s type', (typ) => {
+    const subject_token = createJwtAssertion({ sub: 'alice' }, { typ });
+
+    expect(buildIdJagPayload({ subject_token })['sub']).toBe('alice');
+  });
+
+  it.each([
+    ['none', undefined, undefined],
+    ['one', 'https://a.example', 'https://a.example'],
+    ['several', ['https://a.example', 'https://b.example'], ['https://a.example', 'https://b.example']],
+    ['duplicates', ['https://a.example', 'https://a.example'], 'https://a.example'],
+  ])('should set the resource when the request has %s', (_description, resource, expected) => {
+    expect(buildIdJagPayload({ resource })['resource']).toStrictEqual(expected);
+  });
+
+  const typeError = "Invalid 'subject_token': its type is not the one of an ID token";
+  const requestedTypeError = "Unsupported 'requested_token_type': only ID-JAGs can be issued";
+  const subjectTypeError =
+    "Unsupported 'subject_token_type': expected an ID token, a refresh token or a SAML 2.0 assertion";
+  const accessTokenType = 'urn:ietf:params:oauth:token-type:access_token';
+
+  it.each([
+    ['no requested token type', { requested_token_type: undefined }, requestedTypeError],
+    ['another requested token type', { requested_token_type: accessTokenType }, requestedTypeError],
+    ['no audience', { audience: undefined }, "Invalid 'audience': expected exactly one"],
+    ['several audiences', { audience: ['a', 'b'] }, "Invalid 'audience': expected exactly one"],
+    ['no subject token type', { subject_token_type: undefined }, subjectTypeError],
+    ['another subject token type', { subject_token_type: accessTokenType }, subjectTypeError],
+    ['no subject token', { subject_token: undefined }, "Invalid 'subject_token' type"],
+    ['no refresh token', { subject_token: undefined, subject_token_type: refreshTokenType }, "Invalid 'subject_token' type"],
+    ['several subject tokens', { subject_token: ['a', 'b'] }, "Invalid 'subject_token' type"],
+    ['an unreadable ID token', { subject_token: 'garbage' }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token without a payload', { subject_token: 'e30' }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token with an unreadable header', { subject_token: 'garbage.e30' }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token whose header is null', { subject_token: createRawJwt(null, { sub: 'alice' }) }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token whose header is an array', { subject_token: createRawJwt([1], { sub: 'alice' }) }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token whose payload is null', { subject_token: createRawJwt({}, null) }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token whose payload is an array', { subject_token: createRawJwt({}, [1]) }, "Invalid 'subject_token': expected a JWT"],
+    ['an ID token without a subject', { subject_token: createJwtAssertion({}) }, "Invalid 'subject_token': 'sub' claim is expected to be a string"],
+    ['an ID token whose email is not a string', { subject_token: createJwtAssertion({ sub: 'alice', email: 1 }) }, "Invalid 'subject_token': 'email' claim is expected to be a string"],
+    ['an ID token whose email is null', { subject_token: createJwtAssertion({ sub: 'alice', email: null }) }, "Invalid 'subject_token': 'email' claim is expected to be a string"],
+    ['an ID-JAG as the ID token', { subject_token: createIdJag() }, typeError],
+    ['a typed access token as the ID token', { subject_token: createJwtAssertion({ sub: 'alice' }, { typ: 'at+jwt' }) }, typeError],
+    ['an ID token whose type is not a string', { subject_token: createJwtAssertion({ sub: 'alice' }, { typ: 1 }) }, typeError],
+  ])('should reject a request with %s', (_description, parameters, message) => {
+    const err = catchOAuthError(() => createIdJagTransform(exchangeRequest(parameters), 'my-client'));
+
+    expect(err.error).toBe('invalid_request');
+    expect(err.message).toBe(message);
+  });
+
+  it.each([
+    ['resource', { resource: 'relative' }, 'invalid_target'],
+    ['scope', { scope: ' read' }, 'invalid_scope'],
+  ])('should reject a malformed %s', (_description, parameters, expected) => {
+    const reqBody = exchangeRequest(parameters);
+
+    expect(catchOAuthError(() => createIdJagTransform(reqBody, 'my-client')).error).toBe(expected);
+  });
+
+  it.each([undefined, ''])('should reject a request without a client id (%j)', (clientId) => {
+    expect(catchOAuthError(() => createIdJagTransform(exchangeRequest(), clientId)).error).toBe('invalid_client');
+  });
+});
+
 describe('Token endpoint and ID-JAGs', () => {
   let service: OAuth2Service;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     const issuer = new OAuth2Issuer();
     issuer.url = 'https://issuer.example.com';
     await issuer.keys.add(testKeys.getParsedKey('test-rs256-key.json'));
@@ -234,6 +371,118 @@ describe('Token endpoint and ID-JAGs', () => {
   function postToken(body: Record<string, unknown>) {
     return request(service.requestHandler).post('/token').type('form').send(body);
   }
+
+  describe('issuing', () => {
+    function basicAuth(name: string): string {
+      return `Basic ${Buffer.from(`${name}:secret`).toString('base64')}`;
+    }
+
+    it('should issue an ID-JAG', async () => {
+      const res = await postToken({ ...exchangeRequest({ scope: 'chat.read' }), client_id: 'my-client' }).expect(200);
+
+      expect(res.body).toStrictEqual({
+        access_token: expect.any(String),
+        issued_token_type: idJagTokenType,
+        token_type: 'N_A',
+        expires_in: 300,
+        scope: 'chat.read',
+      });
+      expect(res.headers['cache-control']).toBe('no-store');
+
+      const { access_token } = res.body as { access_token: string };
+      const { payload, protectedHeader } = await verifyTokenWithKey(service.issuer, access_token, 'test-rs256-key');
+
+      expect(protectedHeader.typ).toBe('oauth-id-jag+jwt');
+      expect(payload).toStrictEqual({
+        iss: 'https://issuer.example.com',
+        iat: expect.any(Number),
+        nbf: expect.any(Number),
+        exp: payload.iat! + 300,
+        sub: 'alice',
+        aud: 'https://other.example/',
+        client_id: 'my-client',
+        scope: 'chat.read',
+        jti: expect.any(String),
+      });
+    });
+
+    const client_assertion = createJwtAssertion({ sub: 'from-assertion' });
+
+    it.each([
+      ['the Basic header', { client_id: 'from-body', client_assertion }, basicAuth('https%3A%2F%2Fclient.example'), 'https://client.example'],
+      ['the body', { client_id: 'from-body', client_assertion }, undefined, 'from-body'],
+      ['the client assertion', { client_assertion }, undefined, 'from-assertion'],
+    ])('should read the client id from %s', async (_description, parameters, authorization, expected) => {
+      const res = await postToken({ ...exchangeRequest(), ...parameters })
+        .set(authorization === undefined ? {} : { authorization })
+        .expect(200);
+
+      const { access_token } = res.body as { access_token: string };
+      expect(decodeJwt(access_token)['client_id']).toBe(expected);
+    });
+
+    it('should reject a request without a client id', async () => {
+      const res = await postToken({ ...exchangeRequest() });
+
+      assert400OAuthError(res, 'invalid_client', 'An ID-JAG can only be issued to an identified client');
+      expect(res.headers).not.toHaveProperty('www-authenticate');
+    });
+
+    it.each([
+      ['an empty Basic name', basicAuth('')],
+      ['another scheme', 'Bearer token'],
+    ])('should answer with a 401 when the Authorization header has %s', async (_description, authorization) => {
+      const res = await postToken({ ...exchangeRequest() }).set({ authorization }).expect(401);
+
+      expect(res.body).toMatchObject({ error: 'invalid_client' });
+      expect(res.headers['www-authenticate']).toBe('Basic realm="oauth2-mock-server"');
+      expect(res.headers['cache-control']).toBe('no-store');
+    });
+
+    it('should keep answering with a 400 to the other errors of an authenticated client', async () => {
+      const res = await postToken({ ...exchangeRequest({ audience: '' }) }).set({ authorization: basicAuth('my-client') });
+
+      assert400OAuthError(res, 'invalid_request', "Invalid 'audience': expected exactly one");
+      expect(res.headers).not.toHaveProperty('www-authenticate');
+    });
+
+    it('should reject a repeated audience', async () => {
+      const res = await postToken({ ...exchangeRequest({ audience: ['a', 'b'] }), client_id: 'my-client' });
+
+      assert400OAuthError(res, 'invalid_request', "Invalid 'audience': expected exactly one");
+    });
+
+    it('should reject a malformed scope', async () => {
+      const res = await postToken({ ...exchangeRequest({ scope: 'read  write' }), client_id: 'my-client' });
+
+      assert400OAuthError(res, 'invalid_scope', scopeError);
+    });
+
+    it('should treat an empty scope as omitted', async () => {
+      const res = await postToken({ ...exchangeRequest({ scope: '' }), client_id: 'my-client' }).expect(200);
+
+      expect(res.body).not.toHaveProperty('scope');
+    });
+
+    it('should accept a repeated resource', async () => {
+      const resource = ['https://a.example', 'https://b.example'];
+      const res = await postToken({ ...exchangeRequest({ resource }), client_id: 'my-client' }).expect(200);
+
+      const { access_token } = res.body as { access_token: string };
+      expect(decodeJwt(access_token)['resource']).toStrictEqual(resource);
+    });
+
+    it('should raise BeforeTokenSigning once, with the type already set', async () => {
+      const types: unknown[] = [];
+      service.on(Events.BeforeTokenSigning, (token: MutableToken) => {
+        types.push(token.header['typ']);
+      });
+
+      await postToken({ ...exchangeRequest(), client_id: 'my-client' }).expect(200);
+
+      expect(types).toStrictEqual(['oauth-id-jag+jwt']);
+    });
+  });
 
   describe('redeeming', () => {
     it('should issue an access token restricted to the ID-JAG', async () => {
@@ -272,5 +521,55 @@ describe('Token endpoint and ID-JAGs', () => {
 
       assert400OAuthError(res, 'invalid_target', resourceError);
     });
+  });
+});
+
+describe('Cross-application access between two servers', () => {
+  const idp = new OAuth2Server();
+  const resourceServer = new OAuth2Server();
+  const servers = [idp, resourceServer];
+
+  beforeAll(async () => {
+    for (const server of servers) {
+      await server.issuer.keys.generate('RS256');
+      await server.start(0, 'localhost');
+    }
+  });
+
+  afterAll(async () => {
+    await Promise.all(servers.map((server) => server.stop()));
+  });
+
+  async function postForm(server: OAuth2Server, body: Record<string, unknown>): Promise<Record<string, string>> {
+    const res = await request(server.issuer.url!).post('/token').auth('my-client', 'secret').type('form').send(body).expect(200);
+    return res.body as Record<string, string>;
+  }
+
+  async function verify(server: OAuth2Server, token: string, audience: string, typ: string) {
+    const jwks = createRemoteJWKSet(new URL(`${server.issuer.url!}/jwks`));
+    return await jwtVerify(token, jwks, { issuer: server.issuer.url!, audience, typ });
+  }
+
+  it.each(['id_token', 'refresh_token'])('should give access to the other application from the %s of a login', async (tokenName) => {
+    const login = await postForm(idp, { grant_type: 'authorization_code', code: 'made-up' });
+
+    const audience = resourceServer.issuer.url!;
+    const exchange = await postForm(idp, {
+      ...exchangeRequest(),
+      audience,
+      subject_token: login[tokenName],
+      subject_token_type: `urn:ietf:params:oauth:token-type:${tokenName}`,
+      scope: 'chat.read',
+      resource: 'https://api.example/',
+    });
+
+    const idJag = exchange['access_token']!;
+    await verify(idp, idJag, audience, 'oauth-id-jag+jwt');
+
+    const redeemed = await postForm(resourceServer, { grant_type: jwtBearer, assertion: idJag });
+    const { payload } = await verify(resourceServer, redeemed['access_token']!, 'https://api.example/', 'JWT');
+
+    expect(redeemed['scope']).toBe('chat.read');
+    expect(payload).toMatchObject({ sub: 'johndoe', client_id: 'my-client', scope: 'chat.read' });
   });
 });

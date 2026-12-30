@@ -314,7 +314,12 @@ By default, the ID tokens and the `/userinfo` response describe a user whose `su
 To make the tokens and the `/userinfo` response all describe the same user, set `sub` in both hooks:
 
 ```js
-const userGrants = ['authorization_code', 'password', 'refresh_token'];
+const userGrants = [
+  'authorization_code',
+  'password',
+  'refresh_token',
+  'urn:ietf:params:oauth:grant-type:token-exchange',
+];
 
 const setTokenSubject = (token, req) => {
   // Leave the tokens which do not represent a user untouched
@@ -337,6 +342,111 @@ server.service.off(Events.BeforeUserinfo, setUserinfoSubject);
 
 Use `on` rather than `once`: `Events.BeforeTokenSigning` is raised for the access token, then again for the ID token.
 Listeners also survive `server.stop()`, hence the calls to `off`.
+
+### Testing cross-application access (ID-JAG)
+
+> **Experimental.** The [specification](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/) is still a draft: this feature may change in a minor version.
+
+With an Identity Assertion JWT Authorization Grant (ID-JAG), an application exchanges the ID token of its user for a grant, then redeems this grant at the authorization server of another application.
+
+The server can play both roles. Start one instance for each:
+
+```js
+const idp = new OAuth2Server();
+const resourceServer = new OAuth2Server();
+
+for (const server of [idp, resourceServer]) {
+  await server.issuer.keys.generate('RS256');
+  await server.start(0, 'localhost');
+}
+```
+
+Then configure the application under test:
+
+| Setting                                  | Value                                         |
+| ---------------------------------------- | --------------------------------------------- |
+| Identity provider                        | `idp.issuer.url`                              |
+| Other authorization server, and audience | `resourceServer.issuer.url`, exactly as it is |
+| Client ID                                | Any value, but the same one for both servers  |
+| Client secret                            | Any value                                     |
+
+From the command line, start two processes on different ports, with `-p`. The client under test may require HTTPS: use `-c` and `-k` to provide a certificate. Event hooks are not available there, so the examples below require the library.
+
+The server accepts any audience, although a real one would reject a wrong value. Check it in the test:
+
+```js
+let idJag;
+idp.service.on(Events.BeforeTokenSigning, (token) => {
+  if (token.header.typ === 'oauth-id-jag+jwt') {
+    idJag = token.payload;
+  }
+});
+
+// ...run the application under test, then
+expect(idJag.aud).toBe(resourceServer.issuer.url);
+```
+
+Or make the other server refuse it, as a real one would:
+
+```js
+import { decodeJwt } from 'jose';
+
+const jwtBearer = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+
+resourceServer.service.on(
+  Events.BeforeResponse,
+  (tokenEndpointResponse, req) => {
+    if (req.body.grant_type !== jwtBearer) {
+      return;
+    }
+
+    const { aud } = decodeJwt(req.body.assertion);
+    if (aud !== resourceServer.issuer.url) {
+      tokenEndpointResponse.body = { error: 'invalid_grant' };
+      tokenEndpointResponse.statusCode = 400;
+    }
+  },
+);
+```
+
+To simulate a refusal, filter on the grant type. Otherwise, the refusal may apply to the login, which uses the same endpoint:
+
+```js
+const tokenExchange = 'urn:ietf:params:oauth:grant-type:token-exchange';
+
+const refuse = (tokenEndpointResponse, req) => {
+  if (req.body.grant_type === tokenExchange) {
+    tokenEndpointResponse.body = { error: 'access_denied' };
+    tokenEndpointResponse.statusCode = 400;
+  }
+};
+
+idp.service.on(Events.BeforeResponse, refuse);
+// ...and once the test is over
+idp.service.off(Events.BeforeResponse, refuse);
+```
+
+To test an authorization server of your own, make it trust `idp.issuer.url`, and sign any ID-JAG for it, even an invalid one:
+
+```js
+const signedIdJag = await idp.issuer.buildToken({
+  expiresIn: -60, // already expired
+  scopesOrTransform: (header, payload) => {
+    header.typ = 'oauth-id-jag+jwt';
+    Object.assign(payload, {
+      jti: crypto.randomUUID(),
+      sub: 'johndoe',
+      aud: 'https://your-server.example',
+      client_id: 'my-client',
+      scope: 'chat.read',
+    });
+  },
+});
+```
+
+Without the `typ` header, an assertion is handled as a regular JWT Bearer one: the access token gets the `sub` as its `client_id`.
+
+Rich authorization requests (`authorization_details`), actor tokens (`actor_token`) and DPoP or mTLS key binding (`cnf`) are not supported: they are ignored, without an error.
 
 ## Endpoints
 
@@ -391,6 +501,7 @@ oAuth2Service.addRoute('POST', '/api/v2/clients', (req, res) => {
 - Authorization Code grant, with Proof Key for Code Exchange (PKCE) support
 - Refresh token grant
 - JWT Bearer token grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`), including the [ID-JAG](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/) profile (experimental)
+- Token exchange grant (`urn:ietf:params:oauth:grant-type:token-exchange`), only to [issue ID-JAGs](#testing-cross-application-access-id-jag) (experimental)
 
 ### Supported JWK formats
 

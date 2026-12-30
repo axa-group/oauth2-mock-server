@@ -14,6 +14,10 @@ export interface TokenRequest {
   code_verifier?: string;
   assertion?: string;
   resource?: unknown;
+  audience?: unknown;
+  requested_token_type?: unknown;
+  subject_token?: unknown;
+  subject_token_type?: unknown;
 }
 
 export interface TokenRequestIncomingMessage extends IncomingMessage {
