@@ -663,7 +663,7 @@ describe.each([
       });
     });
 
-    it('should expose a token endpoint that forgets nonce used', async () => {
+    it('should expose a token endpoint that accepts the same made-up code twice', async () => {
       await request(service.requestHandler)
         .get('/authorize')
         .query('response_type=code&redirect_uri=http://example.com/callback&scope=dummy_scope&state=state123&client_id=abcecedf&nonce=21ba8e4a-26af-4538-b98a-bccf031f6754');
@@ -1262,6 +1262,29 @@ describe.each([
     });
 
     describe('PKCE', () => {
+      async function authorize(parameters: object): Promise<string | null> {
+        const res = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            ...parameters,
+          })
+          .expect(302);
+
+        return getCode(res);
+      }
+
+      function redeem(parameters: object) {
+        return tokenRequest(service.requestHandler)
+          .send({ grant_type: 'authorization_code', ...parameters });
+      }
+
+      async function redeemStatus(parameters: object): Promise<number> {
+        const res = await redeem(parameters);
+        return res.status;
+      }
+
       it('should grant access in normal PKCE flow with SHA-256 code_verifier', async () => {
         const verifier = createPKCEVerifier();
 
@@ -1396,9 +1419,142 @@ describe.each([
           .get('/authorize')
           .query(searchParams.toString());
 
-        assert400ProblemDetails(
-          resAuth,
-          "Unsupported code_challenge method invalid. The following code_challenge_method are supported: plain, S256");
+        expect(resAuth.status).toBe(302);
+        const location = new URL(resAuth.headers['location']!);
+        expect(location.searchParams.get('error')).toBe('invalid_request');
+        expect(location.searchParams.get('error_description')).toBe('Unsupported code_challenge_method. Supported values: plain, S256');
+        expect(location.searchParams.has('code')).toBe(false);
+      });
+
+      it.each([
+        ['with', { state: 'state123' }, 'state123'],
+        ['without', {}, null],
+      ])('should redirect with an error on an unsupported code_challenge_method, %s a state', async (_case, parameters, expectedState) => {
+        const resAuth = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            code_challenge: await createPKCECodeChallenge(),
+            code_challenge_method: 'invalid',
+            ...parameters,
+          })
+          .expect(302);
+
+        const { searchParams } = new URL(resAuth.headers['location']!);
+        expect(searchParams.get('error')).toBe('invalid_request');
+        expect(searchParams.get('state')).toBe(expectedState);
+        expect(searchParams.has('code')).toBe(false);
+      });
+
+      it.each([
+        ['S256'],
+        ['plain'],
+      ])('should redirect with an error on an invalid code_challenge (%s)', async (method) => {
+        const resAuth = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            state: 'state123',
+            code_challenge: 'too-short',
+            code_challenge_method: method,
+          })
+          .expect(302);
+
+        const { searchParams } = new URL(resAuth.headers['location']!);
+        expect(Object.fromEntries(searchParams)).toEqual({
+          error: 'invalid_request',
+          error_description: 'Invalid code_challenge. Expected 43 to 128 characters among A-Z, a-z, 0-9, -, ., _ and ~',
+          state: 'state123',
+        });
+      });
+
+      it('should ignore an unsupported code_challenge_method sent without a code_challenge', async () => {
+        const code = await authorize({ code_challenge_method: 'invalid' });
+
+        expect(await redeemStatus({ code })).toBe(200);
+      });
+
+      it('should default to plain when the code_challenge_method is empty', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier, code_challenge_method: '' });
+
+        expect(await redeemStatus({ code, code_verifier: verifier })).toBe(200);
+      });
+
+      it('should accept a code_verifier sent with a code it did not issue', async () => {
+        expect(await redeemStatus({ code: 'made-up', code_verifier: createPKCEVerifier() })).toBe(200);
+      });
+
+      it('should accept the right code_verifier after a wrong one', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier });
+
+        expect(await redeemStatus({ code, code_verifier: createPKCEVerifier() })).toBe(400);
+        expect(await redeemStatus({ code, code_verifier: verifier })).toBe(200);
+      });
+
+      it('should reject a matching code_verifier whose format is invalid', async () => {
+        const code = await authorize({
+          code_challenge: await createPKCECodeChallenge('short', 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+        assert400OAuthError(await redeem({ code, code_verifier: 'short' }), 'invalid_grant', "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
+      });
+
+      it('should reject a code_verifier whose format is invalid, even with a code it did not issue', async () => {
+        assert400OAuthError(await redeem({ code: 'made-up', code_verifier: 'short' }), 'invalid_grant', "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
+      });
+
+      it('should redeem a PKCE code only once when it is sent several times at once', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+        const attempts = Array.from({ length: 10 }, () => redeemStatus({ code, code_verifier: verifier }));
+        const statuses = await Promise.all(attempts);
+
+        expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+        expect(statuses.filter((status) => status === 400)).toHaveLength(9);
+      });
+
+      it.each([
+        ['an array', (verifier: string) => [verifier]],
+        ['a number', () => 1],
+      ])('should reject a code_verifier which is %s', async (_case, codeVerifierFrom) => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier });
+
+        const res = await tokenRequest(service.requestHandler)
+          .type('json')
+          .send({ grant_type: 'authorization_code', code, code_verifier: codeVerifierFrom(verifier) });
+
+        assert400OAuthError(res, 'invalid_request', "Invalid 'code_verifier' type");
+      });
+
+      it.each([
+        ['client_credentials', null],
+        ['password', null],
+        ['refresh_token', ['repeated', 'value']],
+      ])('should ignore a code_verifier which is not a string for another grant type (%s)', async (grantType, codeVerifier) => {
+        const res = await tokenRequest(service.requestHandler)
+          .type('json')
+          .send({ grant_type: grantType, code_verifier: codeVerifier });
+
+        expect(res.status).toBe(200);
+      });
+
+      it('should keep the nonce of a code redeemed twice without PKCE', async () => {
+        const code = await authorize({ nonce: 'nonce123' });
+
+        for (let use = 0; use < 2; use++) {
+          const res = await redeem({ code }).expect(200);
+          expect(await nonceOf(service, res)).toBe('nonce123');
+        }
       });
 
       it('should default to plain code_challenge_method if not provided', async () => {
@@ -1577,10 +1733,10 @@ describe.each([
     });
 
     it.each([
-      ['a successful', (verifier: string) => verifier, 200],
-      ['a mismatching', () => createPKCEVerifier(), 400],
-      ['an invalid', () => 'invalid', 400],
-    ])('should reject a PKCE code redeemed without its code_verifier after %s attempt', async (_case, firstVerifierFrom, firstStatus) => {
+      ['a successful', (verifier: string) => verifier, 200, 'invalid_grant', 'code already used'],
+      ['a mismatching', () => createPKCEVerifier(), 400, 'invalid_request', 'code_verifier required'],
+      ['an invalid', () => 'invalid', 400, 'invalid_request', 'code_verifier required'],
+    ])('should reject a PKCE code redeemed without its code_verifier after %s attempt', async (_case, firstVerifierFrom, firstStatus, error, description) => {
       const verifier = createPKCEVerifier();
 
       const resAuth = await request(service.requestHandler)
@@ -1603,7 +1759,7 @@ describe.each([
 
       const res = await tokenRequest(service.requestHandler).send(body);
 
-      assert400OAuthError(res, 'invalid_grant', 'code already used');
+      assert400OAuthError(res, error, description);
     });
 
     it.each([
@@ -2183,6 +2339,12 @@ function withReadOnlyQuery(app: RequestListener): RequestListener {
     Object.setPrototypeOf(req, prototype);
     app(req, res);
   };
+}
+
+async function nonceOf(service: OAuth2Service, response: request.Response): Promise<unknown> {
+  const { id_token } = response.body as { id_token: string };
+  const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+  return payload['nonce'];
 }
 
 function tokenRequest(app: RequestListener) {

@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
 - `POST` requests on the authorization and userinfo paths are now handled by the server: adding such a route through `addRoute()`, or giving the same path to the token, revoke or introspect endpoint, now throws
 - The token endpoint now rejects a code issued with a PKCE `code_challenge` when the `code_verifier` is missing
+- The authorization endpoint now reports an unsupported `code_challenge_method` or an invalid `code_challenge` through the redirect URI
+- A code can now be redeemed after a wrong `code_verifier`
+- The token endpoint now accepts a `code_verifier` sent with a code it did not issue
 - Replacing `url` in a `BeforeAuthorizeRedirect` handler is now honoured: copy its query parameters to keep `code` and `state`
 - The `shouldIssuerUrlBeSuffixedWithATralingSlash` option is now named `shouldIssuerUrlBeSuffixedWithATrailingSlash`, and the former name throws
 
@@ -26,6 +29,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Token requests whose `client_id` is not a string are now answered with a 400
 - The token endpoint now ignores `code` and `code_verifier` for grants other than `authorization_code`
+- An empty `code_challenge_method` is now treated as omitted
+- A `code_verifier` that is not a string is now rejected
+- ID tokens now keep their `nonce` when a code issued without PKCE is redeemed again
+- The server now only remembers the latest 10,000 authorization codes, instead of keeping the unredeemed ones forever
 
 ## [9.5.1](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.0...v9.5.1) — 2027-01-01
 

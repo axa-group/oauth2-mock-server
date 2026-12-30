@@ -41,14 +41,12 @@ import {
 } from './assertions';
 import type {
   AugmentedRequest,
-  CodeChallenge,
   JwtTransform,
   MutableRedirectUri,
   MutableResponse,
   MutableToken,
   OAuth2Endpoints,
   OAuth2EndpointsInput,
-  PKCEAlgorithm,
   ScopesOrTransform,
   StatusCodeMutableResponse,
   TokenRequest,
@@ -73,9 +71,12 @@ import {
   urlCombine,
 } from './oauth2-service.http';
 import { tryExtractClientIdFrom } from './oauth2-service.client-id';
+import { IssuedCodes, type IssuedCode } from './oauth2-service.codes';
 import {
+  assertCodeVerifierMatches,
+  isSupportedPkceAlgorithm,
+  isValidPkceCodeChallenge,
   isValidPkceCodeVerifier,
-  pkceVerifierMatchesChallenge,
 } from './oauth2-service.pkce';
 import {
   jwtBearerGrantType,
@@ -105,6 +106,21 @@ function omitEmptyParameters(
   return Object.fromEntries(parameters);
 }
 
+function assertNotRedeemed(issuedCode: IssuedCode): void {
+  if (issuedCode.isRedeemed) {
+    throw new OAuthError('invalid_grant', 'code already used');
+  }
+}
+
+function setAuthorizeError(
+  redirectUri: URL,
+  error: string,
+  description: string,
+): void {
+  redirectUri.searchParams.set('error', error);
+  redirectUri.searchParams.set('error_description', description);
+}
+
 const DEFAULT_ENDPOINTS: OAuth2Endpoints = Object.freeze({
   wellKnownDocument: '/.well-known/openid-configuration',
   token: '/token',
@@ -129,9 +145,7 @@ export class OAuth2Service extends EventEmitter {
 
   #issuer: OAuth2Issuer;
   #requestHandler: RequestListener;
-  #nonce: Record<string, string>;
-  #codeChallenges: Map<string, CodeChallenge>;
-  #consumedPkceCodes = new Set<string>();
+  #issuedCodes = new IssuedCodes();
   #endpoints: OAuth2Endpoints;
   #routes = new Map<string, RouteHandler>();
 
@@ -145,8 +159,6 @@ export class OAuth2Service extends EventEmitter {
     this.#endpoints = { ...DEFAULT_ENDPOINTS, ...endpoints };
     this.registerBuiltInRoutes();
     this.#requestHandler = this.buildRequestHandler();
-    this.#nonce = {};
-    this.#codeChallenges = new Map();
   }
 
   /**
@@ -393,50 +405,51 @@ export class OAuth2Service extends EventEmitter {
     sendJson(res, { keys: this.issuer.keys.toJSON() });
   };
 
-  private async assertValidPkce(code: string, verifier: string): Promise<void> {
-    const savedCodeChallenge = this.#codeChallenges.get(code);
-    if (savedCodeChallenge === undefined) {
-      throw new OAuthError('invalid_grant', 'code_challenge required');
+  private async assertValidAuthorizationCode(
+    reqBody: TokenRequest,
+  ): Promise<void> {
+    if (reqBody.code === undefined) {
+      throw new OAuthError('invalid_request', 'code required');
     }
-    this.#codeChallenges.delete(code);
-    this.#consumedPkceCodes.add(code);
-    if (!isValidPkceCodeVerifier(verifier)) {
+
+    const { code_verifier: verifier } = reqBody;
+    assertIsStringOrUndefined(verifier, "Invalid 'code_verifier' type");
+
+    if (verifier !== undefined && !isValidPkceCodeVerifier(verifier)) {
       throw new OAuthError(
         'invalid_grant',
         "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1",
       );
     }
-    const doesVerifierMatchCodeChallenge = await pkceVerifierMatchesChallenge(
-      verifier,
-      savedCodeChallenge,
-    );
-    if (!doesVerifierMatchCodeChallenge) {
-      throw new OAuthError(
-        'invalid_grant',
-        'code_verifier provided does not match code_challenge',
-      );
-    }
-  }
 
-  private async assertValidAuthorizationCode(
-    reqBody: TokenRequest,
-  ): Promise<void> {
-    if (!('code' in reqBody)) {
-      throw new OAuthError('invalid_request', 'code required');
-    }
+    const issuedCode = this.#issuedCodes.find(reqBody.code);
 
-    if (this.#consumedPkceCodes.has(reqBody.code)) {
-      throw new OAuthError('invalid_grant', 'code already used');
-    }
-
-    if ('code_verifier' in reqBody) {
-      await this.assertValidPkce(reqBody.code, reqBody.code_verifier);
+    // A code which was not issued by this server is accepted: tests can make
+    // one up, and there is no authorization request to compare it with.
+    if (issuedCode === undefined) {
       return;
     }
 
-    if (this.#codeChallenges.has(reqBody.code)) {
-      throw new OAuthError('invalid_request', 'code_verifier required');
+    assertNotRedeemed(issuedCode);
+    await assertCodeVerifierMatches(verifier, issuedCode.codeChallenge);
+    // The code may have been redeemed by another request in the meantime.
+    assertNotRedeemed(issuedCode);
+
+    // Exception to the rule of accepting what can be answered correctly: PKCE
+    // codes have always been single-use. The other codes have not, and tests
+    // may rely on reusing them.
+    issuedCode.isRedeemed = issuedCode.codeChallenge !== undefined;
+  }
+
+  private findNonce(reqBody: TokenRequest): string | undefined {
+    if (
+      reqBody.grant_type !== 'authorization_code' ||
+      reqBody.code === undefined
+    ) {
+      return undefined;
     }
+
+    return this.#issuedCodes.find(reqBody.code)?.nonce;
   }
 
   private async buildIdTokens(
@@ -449,14 +462,10 @@ export class OAuth2Service extends EventEmitter {
 
     const xfn: JwtTransform = (_header, payload) => {
       Object.assign(payload, { sub: 'johndoe', aud: clientId });
-      if (
-        reqBody.grant_type === 'authorization_code' &&
-        reqBody.code !== undefined &&
-        reqBody.code in this.#nonce
-      ) {
-        Object.assign(payload, { nonce: this.#nonce[reqBody.code] });
-        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-        delete this.#nonce[reqBody.code];
+
+      const nonce = this.findNonce(reqBody);
+      if (nonce !== undefined) {
+        Object.assign(payload, { nonce });
       }
     };
 
@@ -612,10 +621,14 @@ export class OAuth2Service extends EventEmitter {
     return req.body;
   }
 
+  private issueCode(url: URL, issuedCode: IssuedCode): void {
+    const code = this.#issuedCodes.issue(issuedCode);
+    url.searchParams.set('code', code);
+  }
+
   private authorizeHandler: RouteHandler = async (req, res) => {
     const parameters = await this.parseAuthorizeParameters(req);
 
-    const code = randomUUID();
     const {
       nonce,
       scope,
@@ -642,38 +655,38 @@ export class OAuth2Service extends EventEmitter {
     );
     const url = new URL(redirectUri);
 
-    if (responseType === 'code') {
-      if (code_challenge) {
-        const codeChallengeMethod = code_challenge_method ?? 'plain';
-        assertIsString(
-          codeChallengeMethod,
-          "Invalid 'code_challenge_method' type",
-        );
-        if (
-          !supportedPkceAlgorithms.includes(
-            codeChallengeMethod as PKCEAlgorithm,
-          )
-        ) {
-          throw new AssertionError({
-            message: `Unsupported code_challenge method ${codeChallengeMethod}. The following code_challenge_method are supported: ${supportedPkceAlgorithms.join(
-              ', ',
-            )}`,
-          });
-        }
-        this.#codeChallenges.set(code, {
-          challenge: code_challenge,
-          method: codeChallengeMethod as PKCEAlgorithm,
-        });
-      }
-      if (nonce !== undefined) {
-        this.#nonce[code] = nonce;
-      }
-      url.searchParams.set('code', code);
-    } else {
-      url.searchParams.set('error', 'unsupported_response_type');
-      url.searchParams.set(
-        'error_description',
+    // An empty parameter is treated as omitted (RFC 6749, section 3.1).
+    const isMethodOmitted =
+      code_challenge_method === undefined || code_challenge_method === '';
+    const codeChallengeMethod = isMethodOmitted
+      ? 'plain'
+      : code_challenge_method;
+
+    if (responseType !== 'code') {
+      setAuthorizeError(
+        url,
+        'unsupported_response_type',
         'The authorization server does not support obtaining an access token using this response_type.',
+      );
+    } else if (!code_challenge) {
+      this.issueCode(url, { nonce });
+    } else if (!isValidPkceCodeChallenge(code_challenge)) {
+      setAuthorizeError(
+        url,
+        'invalid_request',
+        'Invalid code_challenge. Expected 43 to 128 characters among A-Z, a-z, 0-9, -, ., _ and ~',
+      );
+    } else if (isSupportedPkceAlgorithm(codeChallengeMethod)) {
+      const codeChallenge = {
+        challenge: code_challenge,
+        method: codeChallengeMethod,
+      };
+      this.issueCode(url, { nonce, codeChallenge });
+    } else {
+      setAuthorizeError(
+        url,
+        'invalid_request',
+        `Unsupported code_challenge_method. Supported values: ${supportedPkceAlgorithms.join(', ')}`,
       );
     }
 
