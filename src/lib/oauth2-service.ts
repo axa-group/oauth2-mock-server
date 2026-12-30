@@ -355,7 +355,11 @@ export class OAuth2Service extends EventEmitter {
       token_endpoint: urlCombine(issuer, this.#endpoints.token),
       authorization_endpoint: urlCombine(issuer, this.#endpoints.authorize),
       userinfo_endpoint: urlCombine(issuer, this.#endpoints.userinfo),
-      token_endpoint_auth_methods_supported: ['none'],
+      token_endpoint_auth_methods_supported: [
+        'client_secret_basic',
+        'client_secret_post',
+        'none',
+      ],
       jwks_uri: urlCombine(issuer, this.#endpoints.jwks),
       response_types_supported: ['code'],
       grant_types_supported: [

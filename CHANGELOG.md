@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - The authorization endpoint now reports an unsupported `code_challenge_method` or an invalid `code_challenge` through the redirect URI
 - A code can now be redeemed after a wrong `code_verifier`
 - The token endpoint now accepts a `code_verifier` sent with a code it did not issue
+- The OpenID discovery document now lists `client_secret_basic` and `client_secret_post` in `token_endpoint_auth_methods_supported`: clients may send their `client_id` in the `Authorization` header
 - Replacing `url` in a `BeforeAuthorizeRedirect` handler is now honoured: copy its query parameters to keep `code` and `state`
 - The `shouldIssuerUrlBeSuffixedWithATralingSlash` option is now named `shouldIssuerUrlBeSuffixedWithATrailingSlash`, and the former name throws
 

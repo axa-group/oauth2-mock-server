@@ -170,7 +170,7 @@ describe.each([
         token_endpoint: `${endpointsPrefix}/token`,
         authorization_endpoint: `${endpointsPrefix}/authorize`,
         userinfo_endpoint: `${endpointsPrefix}/userinfo`,
-        token_endpoint_auth_methods_supported: ['none'],
+        token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
         jwks_uri: `${endpointsPrefix}/jwks`,
         response_types_supported: ['code'],
         grant_types_supported: [
@@ -191,6 +191,21 @@ describe.each([
       });
 
       expect(JSON.stringify(res.body)).not.toMatch(/(?<!https:|http:)\/\//);
+    });
+
+    it.each([
+      ['client_secret_basic', { authorization: `Basic ${Buffer.from('the-client:secret').toString('base64')}` }, {}],
+      ['client_secret_post', {}, { client_id: 'the-client', client_secret: 'secret' }],
+      ['none', {}, { client_id: 'the-client' }],
+    ])('should accept the advertised client authentication method "%s"', async (_method, headers, credentials) => {
+      const res = await tokenRequest(service.requestHandler)
+        .set(headers)
+        .send({ grant_type: 'authorization_code', code: 'made-up', ...credentials })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(payload.aud).toBe('the-client');
     });
 
     it('trailing slashes are silently ignored', async () => {
