@@ -1350,6 +1350,33 @@ describe.each([
       expect(JSON.parse(res.text)).toEqual({ foo: 'bar' });
     });
 
+    it.each([
+      ['/authorize', 'response_type=code&redirect_uri=http://example.com/callback'],
+      ['/endsession', 'post_logout_redirect_uri=http://example.com/callback'],
+    ])('should support requests with a read-only query (%s)', async (path, query) => {
+      const res = await request(withReadOnlyQuery(service.requestHandler))
+        .get(path)
+        .query(query)
+        .redirects(0)
+        .expect(302);
+
+      expect(res.headers['location']).toMatch(/^http:\/\/example\.com\/callback/);
+    });
+
+    it('should expose the query to the custom routes when the one of the request is read-only', async () => {
+      const customService = new OAuth2Service(service.issuer);
+      customService.addRoute('GET', '/custom', (req, res) => {
+        res.end(JSON.stringify(req.query));
+      });
+
+      const res = await request(withReadOnlyQuery(customService.requestHandler))
+        .get('/custom')
+        .query('foo=bar')
+        .expect(200);
+
+      expect(JSON.parse(res.text)).toEqual({ foo: 'bar' });
+    });
+
     it('should return 400 for a token request with malformed JSON body', async () => {
       const res = await request(service.requestHandler)
         .post('/token')
@@ -1713,6 +1740,18 @@ function withBodyParser(app: RequestListener): RequestListener {
       const body = Object.fromEntries(new URLSearchParams(rawBody));
       app(Object.assign(req, { body }), res);
     });
+  };
+}
+
+// Exposes `req.query` through an inherited getter, as Express 5 does.
+function withReadOnlyQuery(app: RequestListener): RequestListener {
+  const prototype = Object.create(IncomingMessage.prototype, {
+    query: { get: () => ({ from: 'express' }) },
+  }) as object;
+
+  return (req, res) => {
+    Object.setPrototypeOf(req, prototype);
+    app(req, res);
   };
 }
 

@@ -59,11 +59,11 @@ import { supportedHttpMethods, Events } from './types';
 import { InternalEvents, supportedPkceAlgorithms } from './types-internals';
 import {
   assertEndpointsStartWithAForwardSlash,
+  assignQuery,
   dispatch,
   errorHandler,
   normalizePath,
   parseBody,
-  parseQuery,
   sendEmpty,
   sendJson,
   sendRedirect,
@@ -184,7 +184,7 @@ export class OAuth2Service extends EventEmitter {
     // eslint-disable-next-line func-style
     const wrappedHandler: RouteHandler = async (req, res) => {
       req.body = await parseBody(req);
-      req.query = parseQuery(req);
+      assignQuery(req);
 
       await handler(req, res);
     };
@@ -511,7 +511,7 @@ export class OAuth2Service extends EventEmitter {
   };
 
   private authorizeHandler: RouteHandler = (req, res) => {
-    req.query = parseQuery(req);
+    assignQuery(req);
 
     const code = randomUUID();
     const {
@@ -633,7 +633,7 @@ export class OAuth2Service extends EventEmitter {
   };
 
   private endSessionHandler: RouteHandler = (req, res) => {
-    req.query = parseQuery(req);
+    assignQuery(req);
 
     const uri = req.query['post_logout_redirect_uri'];
 

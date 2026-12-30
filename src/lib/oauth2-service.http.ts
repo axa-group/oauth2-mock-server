@@ -207,6 +207,20 @@ export function parseQuery(
   return urlSearchParamsToRecord(url.searchParams);
 }
 
+/**
+ * Sets `req.query` from the query string of the request URL.
+ * @param req The incoming HTTP request.
+ */
+export function assignQuery(req: AugmentedRequest): void {
+  // Express 5 exposes `req.query` through a getter, which makes a plain assignment throw.
+  Object.defineProperty(req, 'query', {
+    value: parseQuery(req),
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
 const corsAllowedMethods = [...supportedHttpMethods, 'OPTIONS'].join(', ');
 
 function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
