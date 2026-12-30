@@ -1,4 +1,5 @@
 import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { text } from 'node:stream/consumers';
 import qs from 'node:querystring';
 import { AssertionError } from 'node:assert';
 
@@ -1323,6 +1324,32 @@ describe.each([
       assert400ProblemDetails(res, 'Invalid token request body');
     });
 
+    it('should accept a token request whose body has already been parsed', async () => {
+      const res = await tokenRequest(withBodyParser(service.requestHandler))
+        .send({ grant_type: 'client_credentials', scope: 'urn:first-scope' })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        access_token: expect.any(String),
+        scope: 'urn:first-scope',
+      });
+    });
+
+    it('should expose an already parsed body to the custom routes', async () => {
+      const customService = new OAuth2Service(service.issuer);
+      customService.addRoute('POST', '/custom', (req, res) => {
+        res.end(JSON.stringify(req.body));
+      });
+
+      const res = await request(withBodyParser(customService.requestHandler))
+        .post('/custom')
+        .type('form')
+        .send({ foo: 'bar' })
+        .expect(200);
+
+      expect(JSON.parse(res.text)).toEqual({ foo: 'bar' });
+    });
+
     it('should return 400 for a token request with malformed JSON body', async () => {
       const res = await request(service.requestHandler)
         .post('/token')
@@ -1677,6 +1704,16 @@ function getCode(response: request.Response): string | null {
   const parsed = response as unknown as { header: { location: string } };
   const url = new URL(parsed.header.location);
   return url.searchParams.get('code');
+}
+
+// Reads and parses the form body upfront, as `express.urlencoded()` does.
+function withBodyParser(app: RequestListener): RequestListener {
+  return (req, res) => {
+    void text(req).then((rawBody) => {
+      const body = Object.fromEntries(new URLSearchParams(rawBody));
+      app(Object.assign(req, { body }), res);
+    });
+  };
 }
 
 function tokenRequest(app: RequestListener) {

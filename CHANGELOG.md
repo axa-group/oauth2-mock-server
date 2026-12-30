@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Registering a route or an endpoint with a path starting with `//` or `/\` now throws
 - A malformed `redirect_uri` or `post_logout_redirect_uri` is now answered with a 400, instead of a 500
 - `HEAD` requests are now answered like `GET` ones, without the body, as required by [RFC 9110, section 9.1](https://www.rfc-editor.org/rfc/rfc9110#section-9.1)
+- The request handler no longer hangs when mounted behind a body parser, such as `express.urlencoded()`
 
 ## [9.5.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.4.0...v9.5.0) — 2026-12-15
 

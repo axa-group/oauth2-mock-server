@@ -144,16 +144,42 @@ function parseJsonBody(raw: string): Record<string, unknown> | unknown[] {
   });
 }
 
+function hasBody(req: IncomingMessage): boolean {
+  const contentLength = Number(req.headers['content-length'] ?? 0);
+  const isChunked = req.headers['transfer-encoding'] !== undefined;
+
+  return isChunked || contentLength > 0;
+}
+
+function getAlreadyParsedBody(req: IncomingMessage): AugmentedRequest['body'] {
+  const { body } = req as Partial<AugmentedRequest>;
+
+  if (body === undefined && hasBody(req)) {
+    throw new Error(
+      "The request body has already been read, but 'req.body' is not set. Mount a body parser, or let the server read the body.",
+    );
+  }
+
+  return body;
+}
+
 /**
  * Parses the body of an incoming HTTP request.
  * Supports `application/x-www-form-urlencoded` and `application/json` content types.
  * Returns `undefined` when the content type is absent or not recognised.
+ * When the body has already been read, by an Express body parser for instance,
+ * returns `req.body` instead, and throws if a body was sent but `req.body` is not set.
  * @param req The incoming HTTP request.
  * @returns The parsed body, or `undefined` if the content type is not supported.
  */
 export async function parseBody(
   req: IncomingMessage,
-): Promise<Record<string, unknown> | unknown[] | undefined> {
+): Promise<AugmentedRequest['body']> {
+  // An already read stream never emits 'end' again: waiting for it would hang.
+  if (req.readableEnded) {
+    return getAlreadyParsedBody(req);
+  }
+
   const contentType = req.headers['content-type'] ?? '';
   const rawBuffer = await readRawBody(req);
 

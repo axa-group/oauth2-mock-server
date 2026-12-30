@@ -6,6 +6,7 @@ import {
   type RequestListener,
 } from 'node:http';
 import { Socket } from 'node:net';
+import { buffer } from 'node:stream/consumers';
 
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
@@ -115,6 +116,64 @@ describe('parseBody', () => {
       const req = createMockRequest({ body: validBody });
       await expect(parseBody(req)).resolves.toBeUndefined();
     });
+  });
+});
+
+describe('parseBody, when the body has already been read', () => {
+  async function createAlreadyReadRequest() {
+    const req = createMockRequest({
+      body: 'foo=raw',
+      contentType: 'application/x-www-form-urlencoded',
+    });
+    await buffer(req);
+    return req;
+  }
+
+  it('returns the body set by a previous parser', async () => {
+    const req = await createAlreadyReadRequest();
+    const body = { foo: 'parsed' };
+    Object.assign(req, { body });
+
+    await expect(parseBody(req)).resolves.toBe(body);
+  });
+
+  it('throws when no parsed body is available', async () => {
+    const req = await createAlreadyReadRequest();
+    req.headers['content-length'] = '7';
+
+    await expect(parseBody(req)).rejects.toThrow(
+      "The request body has already been read, but 'req.body' is not set.",
+    );
+  });
+
+  it('throws when no parsed body is available for a chunked request', async () => {
+    const req = await createAlreadyReadRequest();
+    req.headers['transfer-encoding'] = 'chunked';
+
+    await expect(parseBody(req)).rejects.toThrow(
+      "The request body has already been read, but 'req.body' is not set.",
+    );
+  });
+
+  it.each([
+    {},
+    { 'content-length': '0' },
+  ])('returns undefined when the request had no body (headers: %j)', async (headers) => {
+    const req = createMockRequest();
+    Object.assign(req.headers, headers);
+    await buffer(req);
+
+    await expect(parseBody(req)).resolves.toBeUndefined();
+  });
+
+  it('ignores the body set by a previous parser which did not read the request', async () => {
+    const req = createMockRequest({
+      body: 'foo=raw',
+      contentType: 'application/x-www-form-urlencoded',
+    });
+    Object.assign(req, { body: {} });
+
+    await expect(parseBody(req)).resolves.toEqual({ foo: 'raw' });
   });
 });
 
