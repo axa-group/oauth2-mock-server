@@ -17,7 +17,7 @@
 
 import { Buffer } from 'node:buffer';
 
-import { OAuthError } from './assertions';
+import { assertIsRequestString, OAuthError } from './assertions';
 import { isPlainObject } from './is-plain-object';
 
 export const jwtBearerGrantType = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
@@ -41,6 +41,17 @@ function tryDecodeJwtSegment(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Attempts at decoding the header of a JWT.
+ * @param token The JWT.
+ * @returns The decoded header object, or `undefined` when it cannot be read.
+ */
+export function tryDecodeJwtHeader(
+  token: string,
+): Record<string, unknown> | undefined {
+  return tryDecodeJwtSegment(token.split('.').at(0));
 }
 
 /**
@@ -90,12 +101,11 @@ export function parseJwtBearerAssertionPayload(
     );
   }
 
-  if (typeof payload['sub'] !== 'string') {
-    throw new OAuthError(
-      'invalid_grant',
-      "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
-    );
-  }
+  assertIsRequestString(
+    payload['sub'],
+    'invalid_grant',
+    "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
+  );
 
   return payload as JwtBearerAssertionPayload;
 }

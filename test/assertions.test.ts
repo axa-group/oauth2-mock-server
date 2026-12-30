@@ -3,8 +3,20 @@ import type { AddressInfo } from 'net';
 
 import { describe, expect, it } from 'vitest';
 
-import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest, OAuthError, toOAuthErrorBody } from '../src/lib/assertions';
+import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsRequestString, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest, OAuthError, toOAuthErrorBody } from '../src/lib/assertions';
 
+
+describe('assertIsRequestString', () => {
+  it.each(['value', ''])('accepts a string (%j)', (input) => {
+    expect(() => { assertIsRequestString(input, 'invalid_grant', 'boom'); }).not.toThrow();
+  });
+
+  it.each([undefined, null, 1, ['value'], {}])('rejects %j with the given OAuth error', (input) => {
+    expect(() => { assertIsRequestString(input, 'invalid_grant', 'boom'); }).toThrow(
+      expect.objectContaining({ error: 'invalid_grant', message: 'boom' }),
+    );
+  });
+});
 
 describe('toOAuthErrorBody', () => {
   it('exposes the code of an OAuthError', () => {

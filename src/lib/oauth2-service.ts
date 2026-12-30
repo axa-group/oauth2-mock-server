@@ -79,9 +79,10 @@ import {
   isValidPkceCodeVerifier,
 } from './oauth2-service.pkce';
 import {
-  jwtBearerGrantType,
-  parseJwtBearerAssertionPayload,
-} from './oauth2-service.jwt-assertion';
+  buildAccessTokenClaims,
+  idJagGrantProfile,
+} from './oauth2-service.id-jag';
+import { jwtBearerGrantType } from './oauth2-service.jwt-assertion';
 
 interface ValidatedTokenRequest {
   reqBody: TokenRequest;
@@ -370,6 +371,7 @@ export class OAuth2Service extends EventEmitter {
         'refresh_token',
         jwtBearerGrantType,
       ],
+      authorization_grant_profiles_supported: [idJagGrantProfile],
       token_endpoint_auth_signing_alg_values_supported: [...supportedAlgs],
       response_modes_supported: ['query'],
       id_token_signing_alg_values_supported: this.idTokenSigningAlgorithms(),
@@ -528,16 +530,10 @@ export class OAuth2Service extends EventEmitter {
       case jwtBearerGrantType: {
         assertIsString(reqBody.assertion, "Invalid 'assertion' type");
 
-        const assertionPayload = parseJwtBearerAssertionPayload(
-          reqBody.assertion,
-        );
-
+        const claims = buildAccessTokenClaims(reqBody.assertion, reqBody);
+        scope = claims.scope;
         transform = (_header, payload) => {
-          Object.assign(payload, {
-            sub: assertionPayload.sub,
-            client_id: assertionPayload.sub,
-            scope,
-          });
+          Object.assign(payload, claims);
         };
         break;
       }

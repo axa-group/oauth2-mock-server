@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - The token endpoint now accepts a `code_verifier` sent with a code it did not issue
 - The OpenID discovery document now lists `client_secret_basic`, `client_secret_post` and `private_key_jwt` in `token_endpoint_auth_methods_supported`: clients may send their `client_id` in the `Authorization` header
 - The OpenID discovery document now lists every supported algorithm in `token_endpoint_auth_signing_alg_values_supported`
+- The JWT Bearer grant now recognises ID-JAGs, and issues access tokens with their `client_id`, `scope` and `resource` (experimental)
 - Replacing `url` in a `BeforeAuthorizeRedirect` handler is now honoured: copy its query parameters to keep `code` and `state`
 - The `shouldIssuerUrlBeSuffixedWithATralingSlash` option is now named `shouldIssuerUrlBeSuffixedWithATrailingSlash`, and the former name throws
 

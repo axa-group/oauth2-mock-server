@@ -55,6 +55,16 @@ export function assertIsString(
   }
 }
 
+export function assertIsRequestString(
+  input: unknown,
+  error: string,
+  description: string,
+): asserts input is string {
+  if (typeof input !== 'string') {
+    throw new OAuthError(error, description);
+  }
+}
+
 export function assertIsStringOrUndefined(
   input: unknown,
   errorMessage: string,

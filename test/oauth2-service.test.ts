@@ -183,6 +183,7 @@ describe.each([
           'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
         ],
+        authorization_grant_profiles_supported: ['urn:ietf:params:oauth:grant-profile:id-jag'],
         token_endpoint_auth_signing_alg_values_supported: [
           'RS256',
           'RS384',

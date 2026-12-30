@@ -13,6 +13,7 @@ export interface TokenRequest {
   aud?: string[] | string;
   code_verifier?: string;
   assertion?: string;
+  resource?: unknown;
 }
 
 export interface TokenRequestIncomingMessage extends IncomingMessage {
