@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import type { TokenRequest, TokenRequestIncomingMessage } from '../src';
 import { tryExtractClientIdFrom } from '../src';
 
-import { createMockRequest } from './lib/test_helpers';
+import { createJwtAssertion, createMockRequest } from './lib/test_helpers';
 
 function createTokenRequest(body: Partial<TokenRequest>, authorization?: string): TokenRequestIncomingMessage {
   const req = createMockRequest();
@@ -56,6 +56,33 @@ describe('tryExtractClientIdFrom', () => {
     const req = createTokenRequest({ client_id: 'my+client%2D' }, authorization);
 
     expect(tryExtractClientIdFrom(req)).toBe('my+client%2D');
+  });
+
+  it('should return the subject of the client assertion when there is no other client id', () => {
+    const req = createTokenRequest({ client_assertion: createJwtAssertion({ sub: 'from-assertion' }) });
+
+    expect(tryExtractClientIdFrom(req)).toBe('from-assertion');
+  });
+
+  it.each([
+    ['the Basic header', {}, basicAuth('expected')],
+    ['the client id of the body', { client_id: 'expected' }, undefined],
+  ])('should prefer %s over the client assertion', (_description, body, authorization) => {
+    const client_assertion = createJwtAssertion({ sub: 'from-assertion' });
+    const req = createTokenRequest({ ...body, client_assertion }, authorization);
+
+    expect(tryExtractClientIdFrom(req)).toBe('expected');
+  });
+
+  it.each([
+    ['not a string', [createJwtAssertion({ sub: 'my-client' })]],
+    ['not a JWT', 'garbage'],
+    ['not made of JSON', 'abc.def.ghi'],
+    ['not an object', `e30.${Buffer.from('[1]').toString('base64url')}`],
+    ['without a subject', createJwtAssertion({ iss: 'my-client' })],
+    ['with a subject which is not a string', createJwtAssertion({ sub: 1 })],
+  ])('should return undefined when the client assertion is %s', (_description, client_assertion) => {
+    expect(tryExtractClientIdFrom(createTokenRequest({ client_assertion }))).toBeUndefined();
   });
 
   it('should return undefined when the request has no client id', () => {

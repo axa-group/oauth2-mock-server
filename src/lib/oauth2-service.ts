@@ -358,6 +358,7 @@ export class OAuth2Service extends EventEmitter {
       token_endpoint_auth_methods_supported: [
         'client_secret_basic',
         'client_secret_post',
+        'private_key_jwt',
         'none',
       ],
       jwks_uri: urlCombine(issuer, this.#endpoints.jwks),
@@ -369,7 +370,7 @@ export class OAuth2Service extends EventEmitter {
         'refresh_token',
         jwtBearerGrantType,
       ],
-      token_endpoint_auth_signing_alg_values_supported: ['RS256'],
+      token_endpoint_auth_signing_alg_values_supported: [...supportedAlgs],
       response_modes_supported: ['query'],
       id_token_signing_alg_values_supported: this.idTokenSigningAlgorithms(),
       revocation_endpoint: urlCombine(issuer, this.#endpoints.revoke),

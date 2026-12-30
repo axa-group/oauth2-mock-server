@@ -6,6 +6,7 @@ import assert, { AssertionError } from 'node:assert';
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
+import { generateKeyPair, SignJWT } from 'jose';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
 import { Events, tryExtractClientIdFrom, OAuth2Issuer, OAuth2Service } from '../src';
@@ -17,6 +18,8 @@ import {
 
 import * as testKeys from './keys';
 import { assert400OAuthError, assert400ProblemDetails, createJwtAssertion, createMockRequest, verifyTokenWithKey } from './lib/test_helpers';
+
+const signedClientAssertion = await signClientAssertion('the-client');
 
 describe('OAuth2Service endpoint validation', () => {
   it('should accept undefined endpoints', () => {
@@ -170,7 +173,7 @@ describe.each([
         token_endpoint: `${endpointsPrefix}/token`,
         authorization_endpoint: `${endpointsPrefix}/authorize`,
         userinfo_endpoint: `${endpointsPrefix}/userinfo`,
-        token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
+        token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'private_key_jwt', 'none'],
         jwks_uri: `${endpointsPrefix}/jwks`,
         response_types_supported: ['code'],
         grant_types_supported: [
@@ -180,7 +183,22 @@ describe.each([
           'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
         ],
-        token_endpoint_auth_signing_alg_values_supported: ['RS256'],
+        token_endpoint_auth_signing_alg_values_supported: [
+          'RS256',
+          'RS384',
+          'RS512',
+          'PS256',
+          'PS384',
+          'PS512',
+          'ES256',
+          'ES384',
+          'ES512',
+          'EdDSA',
+          'Ed25519',
+          'ML-DSA-44',
+          'ML-DSA-65',
+          'ML-DSA-87',
+        ],
         response_modes_supported: ['query'],
         id_token_signing_alg_values_supported: ['RS256'],
         revocation_endpoint: `${endpointsPrefix}/revoke`,
@@ -196,6 +214,14 @@ describe.each([
     it.each([
       ['client_secret_basic', { authorization: `Basic ${Buffer.from('the-client:secret').toString('base64')}` }, {}],
       ['client_secret_post', {}, { client_id: 'the-client', client_secret: 'secret' }],
+      [
+        'private_key_jwt',
+        {},
+        {
+          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion: signedClientAssertion,
+        },
+      ],
       ['none', {}, { client_id: 'the-client' }],
     ])('should accept the advertised client authentication method "%s"', async (_method, headers, credentials) => {
       const res = await tokenRequest(service.requestHandler)
@@ -206,6 +232,16 @@ describe.each([
       const { id_token } = res.body as { id_token: string };
       const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
       expect(payload.aud).toBe('the-client');
+    });
+
+    it('should issue an ID token without audience when the client assertion is unreadable', async () => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code: 'made-up', client_assertion: 'garbage' })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(payload.aud).toBeUndefined();
     });
 
     it('trailing slashes are silently ignored', async () => {
@@ -2360,6 +2396,21 @@ async function nonceOf(service: OAuth2Service, response: request.Response): Prom
   const { id_token } = response.body as { id_token: string };
   const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
   return payload['nonce'];
+}
+
+// The server does not know the key: it accepts the assertion without verifying
+// its signature.
+async function signClientAssertion(clientId: string): Promise<string> {
+  const { privateKey } = await generateKeyPair('RS256');
+
+  return new SignJWT({ jti: 'some-id' })
+    .setProtectedHeader({ alg: 'RS256' })
+    .setIssuer(clientId)
+    .setSubject(clientId)
+    .setAudience('https://issuer.example.com')
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(privateKey);
 }
 
 function tokenRequest(app: RequestListener) {

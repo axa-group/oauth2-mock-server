@@ -8,6 +8,7 @@ export interface TokenRequest {
   grant_type: string;
   username?: unknown;
   client_id?: string;
+  client_assertion?: unknown;
   code?: string;
   aud?: string[] | string;
   code_verifier?: string;

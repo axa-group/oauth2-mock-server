@@ -27,6 +27,33 @@ export interface JwtBearerAssertionPayload {
   [key: string]: unknown;
 }
 
+function parseJwtSegment(segment: string): unknown {
+  const json = Buffer.from(segment, 'base64url').toString('utf8');
+  return JSON.parse(json) as unknown;
+}
+
+function tryDecodeJwtSegment(
+  segment: string | undefined,
+): Record<string, unknown> | undefined {
+  try {
+    const decoded = parseJwtSegment(segment ?? '');
+    return isPlainObject(decoded) ? decoded : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Attempts at decoding the payload part of a JWT, without verifying its signature.
+ * @param token The JWT.
+ * @returns The decoded payload object, or `undefined` when it cannot be read.
+ */
+export function tryDecodeJwtPayload(
+  token: string,
+): Record<string, unknown> | undefined {
+  return tryDecodeJwtSegment(token.split('.').at(1));
+}
+
 /**
  * Parses the payload part of a JWT Bearer assertion.
  * The JWT signature is intentionally ignored because this mock server does not
@@ -46,13 +73,9 @@ export function parseJwtBearerAssertionPayload(
     );
   }
 
-  const decodedPayload = Buffer.from(encodedPayload, 'base64url').toString(
-    'utf8',
-  );
-
   let payload: unknown;
   try {
-    payload = JSON.parse(decodedPayload) as unknown;
+    payload = parseJwtSegment(encodedPayload);
   } catch {
     throw new OAuthError(
       'invalid_grant',
