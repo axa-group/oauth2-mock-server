@@ -28,8 +28,6 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { AssertionError } from 'node:assert';
 
-import { parse } from 'basic-auth';
-
 import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
 import { supportedAlgs } from './jwk-store.keys';
 import {
@@ -70,6 +68,7 @@ import {
   sendText,
   urlCombine,
 } from './oauth2-service.http';
+import { tryExtractClientIdFrom } from './oauth2-service.client-id';
 import {
   isValidPkceCodeVerifier,
   pkceVerifierMatchesChallenge,
@@ -386,8 +385,8 @@ export class OAuth2Service extends EventEmitter {
     reqBody: TokenRequest,
     tokenTtl: number,
   ): Promise<{ id_token: string; refresh_token: string }> {
-    const credentials = parse(req.headers.authorization ?? '');
-    const clientId = credentials ? credentials.name : reqBody.client_id;
+    const tokenRequest = req as unknown as TokenRequestIncomingMessage;
+    const clientId = tryExtractClientIdFrom(tokenRequest);
 
     const xfn: JwtTransform = (_header, payload) => {
       Object.assign(payload, { sub: 'johndoe', aud: clientId });
@@ -399,11 +398,7 @@ export class OAuth2Service extends EventEmitter {
     };
 
     return {
-      id_token: await this.buildToken(
-        req as unknown as TokenRequestIncomingMessage,
-        tokenTtl,
-        xfn,
-      ),
+      id_token: await this.buildToken(tokenRequest, tokenTtl, xfn),
       refresh_token: randomUUID(),
     };
   }

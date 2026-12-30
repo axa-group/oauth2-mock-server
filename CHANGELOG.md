@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - `HEAD` requests are now answered like `GET` ones, without the body, as required by [RFC 9110, section 9.1](https://www.rfc-editor.org/rfc/rfc9110#section-9.1)
 - The request handler no longer hangs when mounted behind a body parser, such as `express.urlencoded()`
 - The authorization and end session endpoints, and custom routes, no longer answer with a 500 when mounted in Express 5
+- The `aud` claim of ID tokens now contains the decoded client ID when it is sent form-encoded in the `Authorization` header
 
 ## [9.5.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.4.0...v9.5.0) — 2026-12-15
 

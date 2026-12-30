@@ -1489,6 +1489,25 @@ describe.each([
       expect(decoded.payload).toMatchObject({ aud: 'the-client' });
     });
 
+    it.each([
+      ['a percent-encoded client id', 'https%3A%2F%2Fclient.example%2Fmeta.json', 'https://client.example/meta.json'],
+      ['a client id with an encoded space', 'my+client', 'my client'],
+      ['a client id which is not valid percent-encoding', '100%', '100%'],
+    ])('should produce an id_token with aud from Basic auth for %s', async (_description, sentClientId, expectedAud) => {
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from(`${sentClientId}:secret`).toString('base64')}`)
+        .send({
+          grant_type: 'password',
+          username: 'the-resource-owner',
+        })
+        .expect(200);
+
+      const resBody = res.body as { id_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, resBody.id_token, 'test-rs256-key');
+
+      expect(decoded.payload).toMatchObject({ aud: expectedAud });
+    });
+
     it('should handle client_credentials grant with no scope', async () => {
       const res = await tokenRequest(service.requestHandler)
         .send({ grant_type: 'client_credentials' })
