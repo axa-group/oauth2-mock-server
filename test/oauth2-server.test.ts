@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 
 import { OAuth2Server } from '../src';
+import type { OAuth2Options } from '../src';
 
 import { assert400OAuthError } from './lib/test_helpers';
 
@@ -109,13 +110,24 @@ describe('OAuth 2 Server', () => {
     it.each([
       [true],
       [false],
+    ])('should reject the former misspelled option name (%s)', (value) => {
+      const options = { shouldIssuerUrlBeSuffixedWithATralingSlash: value } as OAuth2Options;
+
+      expect(() => new OAuth2Server(undefined, undefined, options)).toThrow(
+        "The 'shouldIssuerUrlBeSuffixedWithATralingSlash' option has been renamed to 'shouldIssuerUrlBeSuffixedWithATrailingSlash'."
+      );
+    });
+
+    it.each([
+      [true],
+      [false],
     ])('%s', async (
-      shouldIssuerUrlBeSuffixedWithATralingSlash,
+      shouldIssuerUrlBeSuffixedWithATrailingSlash,
     ) => {
-      const server = new OAuth2Server(undefined, undefined, { shouldIssuerUrlBeSuffixedWithATralingSlash });
+      const server = new OAuth2Server(undefined, undefined, { shouldIssuerUrlBeSuffixedWithATrailingSlash });
       await expect(server.start()).resolves.not.toThrow();
       expect(server.issuer.url).toBeDefined();
-      expect(server.issuer.url!.endsWith('/')).toBe(shouldIssuerUrlBeSuffixedWithATralingSlash);
+      expect(server.issuer.url!.endsWith('/')).toBe(shouldIssuerUrlBeSuffixedWithATrailingSlash);
     });
   });
 

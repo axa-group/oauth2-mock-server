@@ -27,6 +27,17 @@ import { OAuth2Service } from './oauth2-service';
 import { assertIsAddressInfo } from './assertions';
 import type { HttpServerOptions, OAuth2Options } from './types';
 
+const misspelledOption = 'shouldIssuerUrlBeSuffixedWithATralingSlash';
+
+// The option was renamed in version 10. Drop this check in the next major version (11).
+function assertNoMisspelledOption(options: OAuth2Options | undefined): void {
+  if (options && misspelledOption in options) {
+    throw new Error(
+      `The '${misspelledOption}' option has been renamed to 'shouldIssuerUrlBeSuffixedWithATrailingSlash'.`,
+    );
+  }
+}
+
 /**
  * Represents an OAuth2 HTTP server.
  */
@@ -42,6 +53,8 @@ export class OAuth2Server extends HttpServer {
    * @returns A new instance of OAuth2Server.
    */
   constructor(key?: string, cert?: string, oauth2Options?: OAuth2Options) {
+    assertNoMisspelledOption(oauth2Options);
+
     if ((key && !cert) || (!key && cert)) {
       throw new Error(
         'Both key and cert need to be supplied to start the server with https',
@@ -49,7 +62,7 @@ export class OAuth2Server extends HttpServer {
     }
 
     const iss = new OAuth2Issuer(
-      oauth2Options?.shouldIssuerUrlBeSuffixedWithATralingSlash,
+      oauth2Options?.shouldIssuerUrlBeSuffixedWithATrailingSlash,
     );
     const serv = new OAuth2Service(iss, oauth2Options?.endpoints);
 

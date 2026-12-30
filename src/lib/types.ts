@@ -196,7 +196,7 @@ export type OAuth2EndpointsInput = Partial<OAuth2Endpoints>;
 
 export interface OAuth2Options {
   endpoints?: OAuth2EndpointsInput;
-  shouldIssuerUrlBeSuffixedWithATralingSlash?: boolean;
+  shouldIssuerUrlBeSuffixedWithATrailingSlash?: boolean;
 }
 
 export type PKCEAlgorithm = (typeof supportedPkceAlgorithms)[number];

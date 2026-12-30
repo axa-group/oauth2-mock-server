@@ -35,7 +35,7 @@ export const defaultTokenTtl = 3600;
 export class OAuth2Issuer extends EventEmitter {
   #url: string | undefined;
   #keys: JWKStore;
-  #shouldIssuerUrlBeSuffixedWithATralingSlash: boolean | undefined;
+  #shouldIssuerUrlBeSuffixedWithATrailingSlash: boolean | undefined;
 
   /**
    * Gets the issuer URL.
@@ -54,14 +54,14 @@ export class OAuth2Issuer extends EventEmitter {
   set url(value: string | undefined) {
     if (
       value === undefined ||
-      this.#shouldIssuerUrlBeSuffixedWithATralingSlash === undefined
+      this.#shouldIssuerUrlBeSuffixedWithATrailingSlash === undefined
     ) {
       this.#url = value;
       return;
     }
 
     if (
-      this.#shouldIssuerUrlBeSuffixedWithATralingSlash &&
+      this.#shouldIssuerUrlBeSuffixedWithATrailingSlash &&
       !value.endsWith('/')
     ) {
       this.#url = `${value}/`;
@@ -69,7 +69,7 @@ export class OAuth2Issuer extends EventEmitter {
     }
 
     if (
-      !this.#shouldIssuerUrlBeSuffixedWithATralingSlash &&
+      !this.#shouldIssuerUrlBeSuffixedWithATrailingSlash &&
       value.endsWith('/')
     ) {
       this.#url = value.slice(0, -1);
@@ -81,16 +81,16 @@ export class OAuth2Issuer extends EventEmitter {
 
   /**
    * Creates a new instance of HttpServer.
-   * @param shouldIssuerUrlBeSuffixedWithATralingSlash When true, ensures the issuer URL always ends with a trailing slash;
+   * @param shouldIssuerUrlBeSuffixedWithATrailingSlash When true, ensures the issuer URL always ends with a trailing slash;
    * when false, ensures it does not end with a trailing slash;
    * when undefined, no modification is made to the URL.
    */
-  constructor(shouldIssuerUrlBeSuffixedWithATralingSlash?: boolean) {
+  constructor(shouldIssuerUrlBeSuffixedWithATrailingSlash?: boolean) {
     super();
 
     this.#url = undefined;
-    this.#shouldIssuerUrlBeSuffixedWithATralingSlash =
-      shouldIssuerUrlBeSuffixedWithATralingSlash;
+    this.#shouldIssuerUrlBeSuffixedWithATrailingSlash =
+      shouldIssuerUrlBeSuffixedWithATrailingSlash;
     this.#keys = new JWKStore();
   }
 

@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - `POST` requests on the authorization and userinfo paths are now handled by the server: adding such a route through `addRoute()`, or giving the same path to the token, revoke or introspect endpoint, now throws
 - The token endpoint now rejects a code issued with a PKCE `code_challenge` when the `code_verifier` is missing
 - Replacing `url` in a `BeforeAuthorizeRedirect` handler is now honoured: copy its query parameters to keep `code` and `state`
+- The `shouldIssuerUrlBeSuffixedWithATralingSlash` option is now named `shouldIssuerUrlBeSuffixedWithATrailingSlash`, and the former name throws
 
 ### Fixed
 
