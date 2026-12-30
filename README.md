@@ -289,6 +289,36 @@ import { Events } from 'oauth2-mock-server';
   });
   ```
 
+### Changing the authenticated user
+
+By default, the ID tokens and the `/userinfo` response describe a user whose `sub` is `johndoe`, even when the password grant is used with another `username`.
+To make the tokens and the `/userinfo` response all describe the same user, set `sub` in both hooks:
+
+```js
+const userGrants = ['authorization_code', 'password', 'refresh_token'];
+
+const setTokenSubject = (token, req) => {
+  // Leave the tokens which do not represent a user untouched
+  if (userGrants.includes(req.body.grant_type)) {
+    token.payload.sub = 'alice';
+  }
+};
+
+const setUserinfoSubject = (userInfoResponse) => {
+  userInfoResponse.body.sub = 'alice';
+};
+
+server.service.on(Events.BeforeTokenSigning, setTokenSubject);
+server.service.on(Events.BeforeUserinfo, setUserinfoSubject);
+
+// ...and once the test is over
+server.service.off(Events.BeforeTokenSigning, setTokenSubject);
+server.service.off(Events.BeforeUserinfo, setUserinfoSubject);
+```
+
+Use `on` rather than `once`: `Events.BeforeTokenSigning` is raised for the access token, then again for the ID token.
+Listeners also survive `server.stop()`, hence the calls to `off`.
+
 ## Endpoints
 
 ### Standard endpoints
