@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import type { TokenRequest, TokenRequestIncomingMessage } from '../src';
-import { tryExtractClientIdFrom } from '../src/lib/oauth2-service.client-id';
+import { tryExtractClientIdFrom } from '../src';
 
 import { createMockRequest } from './lib/test_helpers';
 

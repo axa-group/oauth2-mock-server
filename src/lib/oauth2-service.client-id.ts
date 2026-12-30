@@ -38,13 +38,13 @@ function decodeClientId(clientId: string): string {
 
 /**
  * Attempts at getting the client id of a token request, from its Basic `Authorization` header or, failing that, from its body.
- * @param req The token request.
+ * @param req The token request, as received by the `BeforeTokenSigning` and `BeforeResponse` event handlers.
  * @returns The decoded client id, or `undefined` when the request has none.
  * @throws {AssertionError} When the client id of the Basic header is not properly form-encoded. The token endpoint rejects such a request before raising `BeforeTokenSigning`.
  */
 export function tryExtractClientIdFrom(
   req: TokenRequestIncomingMessage,
-): unknown {
+): string | undefined {
   const credentials = parse(req.headers.authorization ?? '');
 
   if (credentials === undefined) {

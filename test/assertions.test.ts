@@ -113,6 +113,8 @@ describe('assertIsValidTokenRequest', () => {
     { grant_type: "g", scope: "1", code: "c", aud: 1 },
     { grant_type: "g", scope: "1", code: "c", aud: [1] },
     { grant_type: "g", assertion: 1 },
+    { grant_type: "g", client_id: 1 },
+    { grant_type: "g", client_id: ["a", "b"] },
   ])('throws on wrong values (%s)', (input) => {
     expect(() => { assertIsValidTokenRequest(input); }).toThrow();
   });
@@ -125,6 +127,7 @@ describe('assertIsValidTokenRequest', () => {
     { grant_type: "g", scope: "s", code: "c", aud: "a" },
     { grant_type: "g", scope: "s", code: "c", aud: ["a", "b"] },
     { grant_type: "g", assertion: "header.payload.signature" },
+    { grant_type: "g", client_id: "c" },
   ])('does not throw on valid input (%s)', (input) => {
     expect(() => { assertIsValidTokenRequest(input); }).not.toThrow();
   });

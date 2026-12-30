@@ -6,9 +6,17 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Added
+
+- `tryExtractClientIdFrom()` returns the client ID of a token request, for use in the `BeforeTokenSigning` and `BeforeResponse` event handlers
+
 ### Changed
 
 - The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
+
+### Fixed
+
+- Token requests whose `client_id` is not a string are now answered with a 400
 
 ## [9.5.1](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.0...v9.5.1) — 2027-01-01
 

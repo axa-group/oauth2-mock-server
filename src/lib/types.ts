@@ -7,7 +7,7 @@ export interface TokenRequest {
   scope?: string;
   grant_type: string;
   username?: unknown;
-  client_id?: unknown;
+  client_id?: string;
   code?: string;
   aud?: string[] | string;
   code_verifier?: string;

@@ -192,13 +192,11 @@ import { Events } from 'oauth2-mock-server';
   ```
 
   ```js
-  import { parse } from 'basic-auth';
+  import { tryExtractClientIdFrom } from 'oauth2-mock-server';
 
   // Add the client ID to a token
   server.service.once(Events.BeforeTokenSigning, (token, req) => {
-    const credentials = parse(req.headers.authorization ?? '');
-    const clientId = credentials ? credentials.name : req.body.client_id;
-    token.payload.client_id = clientId;
+    token.payload.client_id = tryExtractClientIdFrom(req);
   });
   ```
 

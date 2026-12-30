@@ -7,8 +7,8 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
-import { Events, OAuth2Issuer, OAuth2Service } from '../src';
-import type { AugmentedRequest, HttpMethod, MutableRedirectUri } from '../src';
+import { Events, tryExtractClientIdFrom, OAuth2Issuer, OAuth2Service } from '../src';
+import type { AugmentedRequest, HttpMethod, MutableRedirectUri, MutableToken, TokenRequestIncomingMessage } from '../src';
 import {
   createPKCECodeChallenge,
   createPKCEVerifier,
@@ -1579,6 +1579,31 @@ describe.each([
 
       expect(rejected.statusCode).toBe(400);
       expect(accepted.statusCode).toBe(200);
+    });
+
+    it('should let the BeforeTokenSigning handlers retrieve the client id', async () => {
+      service.once(Events.BeforeTokenSigning, (token: MutableToken, req: TokenRequestIncomingMessage) => {
+        token.payload['client_id'] = tryExtractClientIdFrom(req);
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('my%2Dclient:secret').toString('base64')}`)
+        .send({ grant_type: 'client_credentials' })
+        .expect(200);
+
+      const resBody = res.body as { access_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, resBody.access_token, 'test-rs256-key');
+
+      expect(decoded.payload).toMatchObject({ client_id: 'my-client' });
+    });
+
+    it('should reject a token request with a repeated client_id', async () => {
+      const res = await request(service.requestHandler)
+        .post('/token')
+        .type('form')
+        .send('grant_type=client_credentials&client_id=first&client_id=second');
+
+      assert400ProblemDetails(res, "Invalid 'client_id' type");
     });
 
     it('should handle client_credentials grant with no scope', async () => {

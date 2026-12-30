@@ -89,6 +89,10 @@ export function assertIsValidTokenRequest(
     assertIsString(body['scope'], "Invalid 'scope' type");
   }
 
+  if ('client_id' in body) {
+    assertIsString(body['client_id'], "Invalid 'client_id' type");
+  }
+
   if ('code' in body) {
     assertIsString(body['code'], "Invalid 'code' type");
   }
