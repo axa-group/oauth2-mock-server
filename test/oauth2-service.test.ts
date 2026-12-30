@@ -35,6 +35,15 @@ describe('OAuth2Service endpoint validation', () => {
     );
   });
 
+  it.each([
+    [{ authorize: '/oauth', token: '/oauth' }, 'POST /oauth'],
+    [{ userinfo: '/me', introspect: '/me' }, 'POST /me'],
+  ])('should reject endpoints answering POST requests on the same path (%j)', (endpoints, route) => {
+    expect(() => new OAuth2Service(new OAuth2Issuer(), endpoints)).toThrow(
+      `Route already exists: '${route}'`
+    );
+  });
+
   it('should reject an endpoint starting with a double slash', () => {
     expect(() => new OAuth2Service(new OAuth2Issuer(), { token: '//oauth/token' })).toThrow(
       "Invalid path: '//oauth/token'. Path should not start with a double forward slash ('//')."
@@ -743,6 +752,51 @@ describe.each([
       });
     });
 
+    it('should read the parameters of a POST authorize request from its form body', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .post('/authorize')
+        .type('form')
+        .send({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          state: 'state123',
+          nonce: 'nonce123',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        })
+        .redirects(0)
+        .expect(302);
+
+      expect(resAuth).toMatchObject({
+        headers: {
+          location: expect.stringMatching(/^http:\/\/example\.com\/callback\?code=[^&]+&state=state123$/)
+        }
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .send({
+          grant_type: 'authorization_code',
+          code: getCode(resAuth),
+          code_verifier: verifier,
+        })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(decoded.payload).toMatchObject({ nonce: 'nonce123' });
+    });
+
+    it('should return 400 when a POST authorize request has no form body', async () => {
+      const res = await request(service.requestHandler)
+        .post('/authorize')
+        .query('response_type=code&redirect_uri=http://example.com/callback')
+        .redirects(0);
+
+      assert400ProblemDetails(res, 'Invalid authorize request body');
+    });
+
     it('should be able to manipulate url and query params when redirecting within authorize endpoint', async () => {
       service.once('beforeAuthorizeRedirect', (authorizeRedirectUri: MutableRedirectUri, req) => {
         expect(req).toBeInstanceOf(IncomingMessage);
@@ -880,6 +934,14 @@ describe.each([
       expect(res.body).toMatchObject({
         sub: 'johndoe',
       });
+    });
+
+    it('should expose the userinfo endpoint to POST requests', async () => {
+      const res = await request(service.requestHandler)
+        .post('/userinfo')
+        .expect(200);
+
+      expect(res.body).toEqual({ sub: 'johndoe' });
     });
 
     it('should allow customizing the userinfo response through a beforeUserinfo event', async () => {

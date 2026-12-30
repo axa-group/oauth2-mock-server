@@ -269,7 +269,17 @@ export class OAuth2Service extends EventEmitter {
       this.authorizeHandler,
     );
     this.addRouteInternal(
+      'POST',
+      this.#endpoints.authorize,
+      this.authorizeHandler,
+    );
+    this.addRouteInternal(
       'GET',
+      this.#endpoints.userinfo,
+      this.userInfoHandler,
+    );
+    this.addRouteInternal(
+      'POST',
       this.#endpoints.userinfo,
       this.userInfoHandler,
     );
@@ -586,8 +596,24 @@ export class OAuth2Service extends EventEmitter {
     sendJson(res, tokenEndpointResponse.body, tokenEndpointResponse.statusCode);
   };
 
-  private authorizeHandler: RouteHandler = (req, res) => {
+  // OpenID Connect Core, section 3.1.2.1: parameters are sent in the query
+  // string of GET requests, and in the form body of POST ones.
+  private async parseAuthorizeParameters(
+    req: AugmentedRequest,
+  ): Promise<Record<string, unknown>> {
     assignQuery(req);
+
+    if (req.method !== 'POST') {
+      return req.query;
+    }
+
+    req.body = await parseBody(req);
+    assertIsPlainObject(req.body, 'Invalid authorize request body');
+    return req.body;
+  }
+
+  private authorizeHandler: RouteHandler = async (req, res) => {
+    const parameters = await this.parseAuthorizeParameters(req);
 
     const code = randomUUID();
     const {
@@ -598,7 +624,7 @@ export class OAuth2Service extends EventEmitter {
       state,
       code_challenge,
       code_challenge_method,
-    } = req.query;
+    } = parameters;
 
     assertIsString(redirectUri, 'Invalid redirectUri type');
     assertIsStringOrUndefined(nonce, 'Invalid nonce type');

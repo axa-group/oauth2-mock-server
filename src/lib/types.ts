@@ -112,7 +112,7 @@ export enum Events {
   BeforeResponse = 'beforeResponse',
 
   /**
-   * Raised by the `GET /userinfo` endpoint before the response is sent.
+   * Raised by the `GET, POST /userinfo` endpoint before the response is sent.
    * Allows mutating the response body and status code — e.g. adding extra
    * claims or simulating an authorization error.
    *
@@ -130,8 +130,8 @@ export enum Events {
   BeforeRevoke = 'beforeRevoke',
 
   /**
-   * Raised by the `GET /authorize` endpoint before the authorization code
-   * redirect is performed.
+   * Raised by the `GET, POST /authorize` endpoint before the authorization
+   * code redirect is performed.
    * Allows mutating the redirect URL and its query parameters — e.g. injecting
    * extra parameters into the callback URI.
    *

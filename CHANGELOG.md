@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Added
 
 - `tryExtractClientIdFrom()` returns the client ID of a token request, for use in the `BeforeTokenSigning` and `BeforeResponse` event handlers
+- The authorization and userinfo endpoints now also accept `POST` requests, as required by [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
 
 ### Changed
 
@@ -16,6 +17,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Empty parameters of token requests are now treated as omitted, and are no longer exposed to the event handlers through `req.body`
 - The token endpoint now rejects an `authorization_code` request without a `code`
 - The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
+- `POST` requests on the authorization and userinfo paths are now handled by the server: adding such a route through `addRoute()`, or giving the same path to the token, revoke or introspect endpoint, now throws
 - The token endpoint now rejects a code issued with a PKCE `code_challenge` when the `code_verifier` is missing
 
 ### Fixed
