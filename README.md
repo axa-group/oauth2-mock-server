@@ -263,6 +263,19 @@ import { Events } from 'oauth2-mock-server';
   );
   ```
 
+  `url` can also be replaced altogether. As it already carries the `code` and
+  `state` parameters, copy its query to the new one:
+
+  ```js
+  server.service.once(
+    Events.BeforeAuthorizeRedirect,
+    (authorizeRedirectUri, req) => {
+      const { search } = authorizeRedirectUri.url;
+      authorizeRedirectUri.url = new URL(`https://example.com/cb${search}`);
+    },
+  );
+  ```
+
 - **Events.BeforePostLogoutRedirect**
 
   Typed signature: `(postLogoutRedirectUri: MutableRedirectUri, req: IncomingMessage) => void`

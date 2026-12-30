@@ -700,7 +700,7 @@ export class OAuth2Service extends EventEmitter {
     // for the sake of security.
     //
     // This is *not* a real oAuth2 server. This is *not* to be run in production.
-    sendRedirect(res, url.href);
+    sendRedirect(res, authorizeRedirectUri.url.href);
   };
 
   private userInfoHandler: RouteHandler = (req, res) => {

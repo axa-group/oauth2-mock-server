@@ -824,6 +824,23 @@ describe.each([
       });
     });
 
+    it.each([
+      ['/authorize', 'beforeAuthorizeRedirect', 'response_type=code&redirect_uri=http://example.com/callback'],
+      ['/endsession', 'beforePostLogoutRedirect', 'post_logout_redirect_uri=http://example.com/callback'],
+    ])('should redirect to the url replaced by a hook (%s)', async (path, event, query) => {
+      service.once(event, (redirectUri: MutableRedirectUri) => {
+        redirectUri.url = new URL('https://replaced.example/cb?foo=bar');
+      });
+
+      const res = await request(service.requestHandler)
+        .get(path)
+        .query(query)
+        .redirects(0)
+        .expect(302);
+
+      expect(res.headers['location']).toBe('https://replaced.example/cb?foo=bar');
+    });
+
     it('should redirect to callback url with an error and keeping state when calling authorize endpoint with an invalid response type', async () => {
       const res = await request(service.requestHandler)
         .get('/authorize')
