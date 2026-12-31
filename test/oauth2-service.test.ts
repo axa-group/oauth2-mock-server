@@ -41,6 +41,33 @@ describe('OAuth2Service endpoint validation', () => {
   });
 });
 
+describe('OAuth2Service token building', () => {
+  it('should raise beforeTokenSigning once per token after a token could not be built', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const issuer = new OAuth2Issuer();
+    issuer.url = 'https://issuer.example.com';
+    const service = new OAuth2Service(issuer);
+    const beforeTokenSigning = vi.fn();
+    service.on('beforeTokenSigning', beforeTokenSigning);
+
+    // There is no key to sign the token with yet
+    await tokenRequest(service.requestHandler)
+      .send({ grant_type: 'client_credentials' })
+      .expect(500);
+
+    expect(consoleErrorSpy).toHaveBeenCalledOnce();
+    consoleErrorSpy.mockRestore();
+
+    await issuer.keys.add(testKeys.getParsedKey('test-rs256-key.json'));
+
+    await tokenRequest(service.requestHandler)
+      .send({ grant_type: 'client_credentials' })
+      .expect(200);
+
+    expect(beforeTokenSigning).toHaveBeenCalledOnce();
+  });
+});
+
 describe.each([
   'https://issuer.example.com',
   'https://issuer.example.com/'

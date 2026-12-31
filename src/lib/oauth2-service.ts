@@ -152,7 +152,7 @@ export class OAuth2Service extends EventEmitter {
     expiresIn: number,
     scopesOrTransform: ScopesOrTransform | undefined,
   ): Promise<string> {
-    this.issuer.once(InternalEvents.BeforeSigning, (token: MutableToken) => {
+    const emitBeforeTokenSigning = (token: MutableToken): void => {
       /**
        * Before token signing event.
        * @event OAuth2Service#beforeTokenSigning
@@ -160,9 +160,16 @@ export class OAuth2Service extends EventEmitter {
        * @param {TokenRequestIncomingMessage} req The incoming HTTP request.
        */
       this.emit(Events.BeforeTokenSigning, token, req);
-    });
+    };
 
-    return await this.issuer.buildToken({ scopesOrTransform, expiresIn });
+    this.issuer.once(InternalEvents.BeforeSigning, emitBeforeTokenSigning);
+
+    try {
+      return await this.issuer.buildToken({ scopesOrTransform, expiresIn });
+    } finally {
+      // The listener is still there when the token could not be built.
+      this.issuer.off(InternalEvents.BeforeSigning, emitBeforeTokenSigning);
+    }
   }
 
   /**
