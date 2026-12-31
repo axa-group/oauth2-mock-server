@@ -7,7 +7,7 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
-import { OAuth2Issuer, OAuth2Service } from '../src';
+import { Events, OAuth2Issuer, OAuth2Service } from '../src';
 import type { AugmentedRequest, HttpMethod, MutableRedirectUri } from '../src';
 import {
   createPKCECodeChallenge,
@@ -1519,7 +1519,6 @@ describe.each([
     it.each([
       ['a percent-encoded client id', 'https%3A%2F%2Fclient.example%2Fmeta.json', 'https://client.example/meta.json'],
       ['a client id with an encoded space', 'my+client', 'my client'],
-      ['a client id which is not valid percent-encoding', '100%', '100%'],
     ])('should produce an id_token with aud from Basic auth for %s', async (_description, sentClientId, expectedAud) => {
       const res = await tokenRequest(service.requestHandler)
         .set('authorization', `Basic ${Buffer.from(`${sentClientId}:secret`).toString('base64')}`)
@@ -1533,6 +1532,53 @@ describe.each([
       const decoded = await verifyTokenWithKey(service.issuer, resBody.id_token, 'test-rs256-key');
 
       expect(decoded.payload).toMatchObject({ aud: expectedAud });
+    });
+
+    it.each([
+      ['client_credentials', {}],
+      ['password', { username: 'the-resource-owner' }],
+      ['refresh_token', { refresh_token: 'made-up' }],
+      ['authorization_code', { code: 'made-up' }],
+      ['urn:ietf:params:oauth:grant-type:jwt-bearer', { assertion: createJwtAssertion({ sub: 'the-subject' }) }],
+    ])('should reject a client id which is not form-encoded in the Basic header (%s)', async (grant_type, parameters) => {
+      const beforeTokenSigning = vi.fn();
+      service.once(Events.BeforeTokenSigning, beforeTokenSigning);
+
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('100%:secret').toString('base64')}`)
+        .send({ grant_type, ...parameters });
+
+      service.off(Events.BeforeTokenSigning, beforeTokenSigning);
+
+      assert400ProblemDetails(res, "Invalid client id in the 'Authorization' header: expected to be form-encoded");
+      expect(beforeTokenSigning).not.toHaveBeenCalled();
+    });
+
+    it('should not redeem the code of a request rejected for its client id', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+        code_verifier: verifier,
+      };
+
+      const rejected = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('100%:secret').toString('base64')}`)
+        .send(body);
+      const accepted = await tokenRequest(service.requestHandler).send(body);
+
+      expect(rejected.statusCode).toBe(400);
+      expect(accepted.statusCode).toBe(200);
     });
 
     it('should handle client_credentials grant with no scope', async () => {

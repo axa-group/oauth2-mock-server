@@ -421,6 +421,9 @@ export class OAuth2Service extends EventEmitter {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Pragma', 'no-cache');
 
+    // Reject a malformed client id before an authorization code gets redeemed.
+    tryExtractClientIdFrom(req as unknown as TokenRequestIncomingMessage);
+
     let xfn: ScopesOrTransform | undefined;
 
     if ('code_verifier' in reqBody && 'code' in reqBody) {

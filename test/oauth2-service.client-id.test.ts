@@ -28,10 +28,16 @@ describe('tryExtractClientIdFrom', () => {
     ['my%20client', 'my client'],
     ['my client', 'my client'],
     ['my%2Bclient', 'my+client'],
-    ['100%', '100%'],
-    ['100%+sure', '100%+sure'],
   ])('should decode the client id of the Basic header (%s)', (sentClientId, expected) => {
     expect(tryExtractClientIdFrom(createTokenRequest({}, basicAuth(sentClientId)))).toBe(expected);
+  });
+
+  it.each(['100%', '100%+sure', '%zz', '%FF'])('should throw when the client id of the Basic header is not form-encoded (%s)', (sentClientId) => {
+    const req = createTokenRequest({ client_id: 'from-body' }, basicAuth(sentClientId));
+
+    expect(() => tryExtractClientIdFrom(req)).toThrow(
+      "Invalid client id in the 'Authorization' header: expected to be form-encoded",
+    );
   });
 
   it('should prefer the Basic header over the body', () => {

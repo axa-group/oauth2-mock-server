@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Changed
+
+- The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
+
 ## [9.5.1](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.0...v9.5.1) — 2027-01-01
 
 ### Changed

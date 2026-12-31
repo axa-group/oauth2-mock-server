@@ -15,20 +15,24 @@
 
 /** @module lib/oauth2-service.client-id */
 
+import { AssertionError } from 'node:assert';
+
 import { parse } from 'basic-auth';
 
 import type { TokenRequestIncomingMessage } from './types';
 
 // RFC 6749, section 2.3.1 requires clients to form-encode the client id sent in
-// the Basic header. As not all of them do, a client id which cannot be decoded
-// is used as it is.
+// the Basic header.
 function decodeClientId(clientId: string): string {
   const withSpaces = clientId.replaceAll('+', ' ');
 
   try {
     return decodeURIComponent(withSpaces);
   } catch {
-    return clientId;
+    throw new AssertionError({
+      message:
+        "Invalid client id in the 'Authorization' header: expected to be form-encoded",
+    });
   }
 }
 
@@ -36,6 +40,7 @@ function decodeClientId(clientId: string): string {
  * Attempts at getting the client id of a token request, from its Basic `Authorization` header or, failing that, from its body.
  * @param req The token request.
  * @returns The decoded client id, or `undefined` when the request has none.
+ * @throws {AssertionError} When the client id of the Basic header is not properly form-encoded. The token endpoint rejects such a request before raising `BeforeTokenSigning`.
  */
 export function tryExtractClientIdFrom(
   req: TokenRequestIncomingMessage,
