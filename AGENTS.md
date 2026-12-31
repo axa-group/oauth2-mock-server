@@ -134,6 +134,7 @@ Tests are the **behavioural contract** of this library and are more critical tha
 ### Conventions
 
 - Test files live in `test/` and mirror the `src/lib/` path (e.g., `src/lib/foo.ts` → `test/foo.test.ts`).
+- `test/openid-client/` checks that a real client, `openid-client`, accepts what the server sends. It complements the unit tests, and does not replace them: only add a test there when the client brings its own checks.
 - Reuse shared utilities — do not reinvent them:
   - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `assert400ProblemDetails`, `assert400OAuthError` (`/token` rejections), `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
   - `test/lib/cli-fake-runner.ts`: `exec(args)` — runs `cli()` with captured stdout/stderr; use in CLI tests
