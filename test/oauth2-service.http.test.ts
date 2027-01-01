@@ -1,10 +1,12 @@
 import { AssertionError } from 'node:assert';
 import {
+  createServer,
   IncomingMessage,
   ServerResponse,
   type RequestListener,
 } from 'node:http';
 import { Socket } from 'node:net';
+import { buffer } from 'node:stream/consumers';
 
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
@@ -15,6 +17,8 @@ import {
   normalizePath,
   parseBody,
   parseQuery,
+  sendJson,
+  sendText,
   urlCombine,
 } from '../src/lib/oauth2-service.http';
 import type { RouteHandler } from '../src/lib/types';
@@ -32,6 +36,10 @@ describe('normalizePath', () => {
 
   it('preserves root path', () => {
     expect(normalizePath('/')).toBe('/');
+  });
+
+  it('extracts the path from an absolute url', () => {
+    expect(normalizePath('http://example.com/jwks')).toBe('/jwks');
   });
 });
 
@@ -111,6 +119,64 @@ describe('parseBody', () => {
   });
 });
 
+describe('parseBody, when the body has already been read', () => {
+  async function createAlreadyReadRequest() {
+    const req = createMockRequest({
+      body: 'foo=raw',
+      contentType: 'application/x-www-form-urlencoded',
+    });
+    await buffer(req);
+    return req;
+  }
+
+  it('returns the body set by a previous parser', async () => {
+    const req = await createAlreadyReadRequest();
+    const body = { foo: 'parsed' };
+    Object.assign(req, { body });
+
+    await expect(parseBody(req)).resolves.toBe(body);
+  });
+
+  it('throws when no parsed body is available', async () => {
+    const req = await createAlreadyReadRequest();
+    req.headers['content-length'] = '7';
+
+    await expect(parseBody(req)).rejects.toThrow(
+      "The request body has already been read, but 'req.body' is not set.",
+    );
+  });
+
+  it('throws when no parsed body is available for a chunked request', async () => {
+    const req = await createAlreadyReadRequest();
+    req.headers['transfer-encoding'] = 'chunked';
+
+    await expect(parseBody(req)).rejects.toThrow(
+      "The request body has already been read, but 'req.body' is not set.",
+    );
+  });
+
+  it.each([
+    {},
+    { 'content-length': '0' },
+  ])('returns undefined when the request had no body (headers: %j)', async (headers) => {
+    const req = createMockRequest();
+    Object.assign(req.headers, headers);
+    await buffer(req);
+
+    await expect(parseBody(req)).resolves.toBeUndefined();
+  });
+
+  it('ignores the body set by a previous parser which did not read the request', async () => {
+    const req = createMockRequest({
+      body: 'foo=raw',
+      contentType: 'application/x-www-form-urlencoded',
+    });
+    Object.assign(req, { body: {} });
+
+    await expect(parseBody(req)).resolves.toEqual({ foo: 'raw' });
+  });
+});
+
 describe('parseQuery', () => {
   it('returns a single value for a non-repeated key', () => {
     const req = createMockRequest({ url: '/?key=val' });
@@ -174,6 +240,32 @@ describe('errorHandler', () => {
   });
 });
 
+describe('sendJson', () => {
+  it('should answer a HEAD request on a server rejecting non standard body writes', async () => {
+    const server = createServer({ rejectNonStandardBodyWrites: true }, (_req, res) => {
+      sendJson(res, { foo: 'bar' });
+    });
+
+    const res = await request(server).head('/').expect(200);
+
+    expect(res.headers['content-type']).toBe('application/json; charset=utf-8');
+    expect(res.headers['content-length']).toBe('13');
+    expect(res.text).toBeUndefined();
+  });
+});
+
+describe('sendText', () => {
+  it('should send the text with its headers', async () => {
+    const res = await request(createServer((_req, res) => { sendText(res, 'héllo'); }))
+      .get('/')
+      .expect(200);
+
+    expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
+    expect(res.headers['content-length']).toBe('6');
+    expect(res.text).toBe('héllo');
+  });
+});
+
 describe('dispatch', () => {
   const corsHeaders = {
     'access-control-allow-origin': '*',
@@ -229,6 +321,91 @@ describe('dispatch', () => {
     expect(res.headers['access-control-allow-origin']).toBe('https://app.example.com');
     expect(res.headers['access-control-allow-methods']).toBe('GET');
     expect(res.headers).not.toHaveProperty('access-control-allow-headers');
+  });
+
+  it('should allow every supported method and the requested headers on pre-flight requests', async () => {
+    const listener = buildListener(new Map(), () => undefined);
+
+    const res = await request(listener)
+      .options('/route')
+      .set('Access-Control-Request-Method', 'PUT')
+      .set('Access-Control-Request-Headers', 'x-custom, dpop')
+      .expect(204);
+
+    expect(res.headers['access-control-allow-origin']).toBe('*');
+    expect(res.headers['access-control-allow-methods']).toBe('GET, POST, PUT, DELETE, PATCH, OPTIONS');
+    expect(res.headers['access-control-allow-headers']).toBe('x-custom, dpop');
+    expect(res.headers['vary']).toBe('Access-Control-Request-Headers');
+  });
+
+  it('should allow the default headers on pre-flight requests which do not ask for any', async () => {
+    const listener = buildListener(new Map(), () => undefined);
+
+    const res = await request(listener).options('/route').expect(204);
+
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type, Authorization');
+    expect(res.headers['vary']).toBe('Access-Control-Request-Headers');
+  });
+
+  it('should let the hook override the CORS headers of pre-flight requests', async () => {
+    const listener = buildListener(new Map(), (_req, res) => {
+      res.setHeader('Access-Control-Allow-Methods', 'GET');
+      res.setHeader('Access-Control-Allow-Headers', 'x-allowed');
+    });
+
+    const res = await request(listener)
+      .options('/route')
+      .set('Access-Control-Request-Headers', 'x-custom')
+      .expect(204);
+
+    expect(res.headers['access-control-allow-methods']).toBe('GET');
+    expect(res.headers['access-control-allow-headers']).toBe('x-allowed');
+  });
+
+  it.each(['//', '//?key=val', '//route', '//anything/route'])('should answer 404 to a path starting with a double slash (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const listener = buildListener(new Map([['GET:/', handler], ['GET:/route', handler]]), () => undefined);
+
+    await request(listener).get(path).expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each(['/\\', '/\\[', '/\\route', '/\\anything/route'])('should answer 404 to a path starting with a slash and a backslash (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const routes = new Map([['GET:/', handler], ['GET:/route', handler]]);
+    const listener = buildListener(routes, (req) => {
+      // Set here, as supertest replaces backslashes with forward slashes.
+      req.url = path;
+    });
+
+    await request(listener).get('/').expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('should route a HEAD request to the matching GET handler, without sending the body', async () => {
+    const handler = vi.fn<RouteHandler>((_req, res) => {
+      res.setHeader('x-custom', 'value');
+      res.end('body');
+    });
+    const listener = buildListener(new Map([['GET:/route', handler]]), () => undefined);
+
+    const res = await request(listener).head('/route').expect(200);
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0]?.[0].method).toBe('HEAD');
+    expect(res.headers['x-custom']).toBe('value');
+    expect(res.text).toBeUndefined();
+  });
+
+  it.each(['/post-only', '/unknown'])('should answer 404 to a HEAD request without a matching GET route (%s)', async (path) => {
+    const handler = vi.fn<RouteHandler>();
+    const listener = buildListener(new Map([['POST:/post-only', handler]]), () => undefined);
+
+    await request(listener).head(path).expect(404);
+
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('should not invoke the route handler when the hook ends the response', async () => {

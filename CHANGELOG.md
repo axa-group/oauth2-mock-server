@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## Unreleased
+
+### Fixed
+
+- CORS pre-flight responses now allow every HTTP method supported by `addRoute()` and any requested header
+- The OpenID discovery document now lists `refresh_token` in `grant_types_supported`
+- The CLI now logs an `https://` listening address when a certificate and its key are provided
+- Requests to a path starting with `//` or `/\` are now answered with a 404
+- Registering a route or an endpoint with a path starting with `//` or `/\` now throws
+- A malformed `redirect_uri` or `post_logout_redirect_uri` is now answered with a 400, instead of a 500
+- `HEAD` requests are now answered like `GET` ones, without the body, as required by [RFC 9110, section 9.1](https://www.rfc-editor.org/rfc/rfc9110#section-9.1)
+- The request handler no longer hangs when mounted behind a body parser, such as `express.urlencoded()`
+- The authorization and end session endpoints, and custom routes, no longer answer with a 500 when mounted in Express 5
+- The `aud` claim of ID tokens now contains the decoded client ID when it is sent form-encoded in the `Authorization` header
+- `BeforeTokenSigning` is no longer raised twice for a token when a previous one could not be built
+
 ## [9.5.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.4.0...v9.5.0) — 2026-12-15
 
 ### Added

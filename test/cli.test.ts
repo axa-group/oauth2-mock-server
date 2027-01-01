@@ -55,6 +55,15 @@ describe('CLI', () => {
     expect(res.stdout).toMatch(/^OAuth 2 issuer is http:\/\/localhost:\d+$/m);
   });
 
+  it('should log an https address when a certificate and its key are provided', async () => {
+    const res = await executeCli('-c', 'test/keys/localhost-cert.pem', '-k', 'test/keys/localhost-key.pem', '-p', '0');
+
+    expect(res.result).not.toBeNull();
+
+    expect(res.stdout).toMatch(/^OAuth 2 server listening on https:\/\/.+?:\d+$/m);
+    expect(res.stdout).toMatch(/^OAuth 2 issuer is https:\/\/localhost:\d+$/m);
+  });
+
   it.each([
     ['not-a-number'],
     ['-1'],

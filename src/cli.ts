@@ -208,8 +208,10 @@ async function startServer(opts: Options): Promise<OAuth2Server> {
   const addr = server.address();
   const hostname = addr.family === 'IPv6' ? `[${addr.address}]` : addr.address;
 
+  const scheme = opts.key && opts.cert ? 'https' : 'http';
+
   console.log(
-    `OAuth 2 server listening on http://${hostname}:${addr.port.toString()}`,
+    `OAuth 2 server listening on ${scheme}://${hostname}:${addr.port.toString()}`,
   );
 
   assertIsString(server.issuer.url, 'Empty host');

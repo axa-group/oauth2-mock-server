@@ -19,6 +19,7 @@
 
 import { AssertionError } from 'node:assert';
 import type { AddressInfo } from 'node:net';
+import { URL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
 import { isPlainObject } from './is-plain-object';
@@ -39,6 +40,12 @@ export function assertIsStringOrUndefined(
   errorMessage: string,
 ): asserts input is string | undefined {
   if (typeof input !== 'string' && input !== undefined) {
+    throw new AssertionError({ message: errorMessage });
+  }
+}
+
+export function assertIsAbsoluteUrl(input: string, errorMessage: string): void {
+  if (!URL.canParse(input)) {
     throw new AssertionError({ message: errorMessage });
   }
 }

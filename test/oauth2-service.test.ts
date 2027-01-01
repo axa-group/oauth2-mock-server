@@ -1,4 +1,5 @@
-import { IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { text } from 'node:stream/consumers';
 import qs from 'node:querystring';
 import { AssertionError } from 'node:assert';
 
@@ -31,6 +32,39 @@ describe('OAuth2Service endpoint validation', () => {
     })).toThrow(
       'All endpoint paths must start with a forward slash. Invalid endpoints: "token": "invalid-token", "jwks": "invalid-jwks"'
     );
+  });
+
+  it('should reject an endpoint starting with a double slash', () => {
+    expect(() => new OAuth2Service(new OAuth2Issuer(), { token: '//oauth/token' })).toThrow(
+      "Invalid path: '//oauth/token'. Path should not start with a double forward slash ('//')."
+    );
+  });
+});
+
+describe('OAuth2Service token building', () => {
+  it('should raise beforeTokenSigning once per token after a token could not be built', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const issuer = new OAuth2Issuer();
+    issuer.url = 'https://issuer.example.com';
+    const service = new OAuth2Service(issuer);
+    const beforeTokenSigning = vi.fn();
+    service.on('beforeTokenSigning', beforeTokenSigning);
+
+    // There is no key to sign the token with yet
+    await tokenRequest(service.requestHandler)
+      .send({ grant_type: 'client_credentials' })
+      .expect(500);
+
+    expect(consoleErrorSpy).toHaveBeenCalledOnce();
+    consoleErrorSpy.mockRestore();
+
+    await issuer.keys.add(testKeys.getParsedKey('test-rs256-key.json'));
+
+    await tokenRequest(service.requestHandler)
+      .send({ grant_type: 'client_credentials' })
+      .expect(200);
+
+    expect(beforeTokenSigning).toHaveBeenCalledOnce();
   });
 });
 
@@ -133,6 +167,7 @@ describe.each([
           'client_credentials',
           'authorization_code',
           'password',
+          'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
         ],
         token_endpoint_auth_signing_alg_values_supported: ['RS256'],
@@ -1316,6 +1351,59 @@ describe.each([
       assert400ProblemDetails(res, 'Invalid token request body');
     });
 
+    it('should accept a token request whose body has already been parsed', async () => {
+      const res = await tokenRequest(withBodyParser(service.requestHandler))
+        .send({ grant_type: 'client_credentials', scope: 'urn:first-scope' })
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        access_token: expect.any(String),
+        scope: 'urn:first-scope',
+      });
+    });
+
+    it('should expose an already parsed body to the custom routes', async () => {
+      const customService = new OAuth2Service(service.issuer);
+      customService.addRoute('POST', '/custom', (req, res) => {
+        res.end(JSON.stringify(req.body));
+      });
+
+      const res = await request(withBodyParser(customService.requestHandler))
+        .post('/custom')
+        .type('form')
+        .send({ foo: 'bar' })
+        .expect(200);
+
+      expect(JSON.parse(res.text)).toEqual({ foo: 'bar' });
+    });
+
+    it.each([
+      ['/authorize', 'response_type=code&redirect_uri=http://example.com/callback'],
+      ['/endsession', 'post_logout_redirect_uri=http://example.com/callback'],
+    ])('should support requests with a read-only query (%s)', async (path, query) => {
+      const res = await request(withReadOnlyQuery(service.requestHandler))
+        .get(path)
+        .query(query)
+        .redirects(0)
+        .expect(302);
+
+      expect(res.headers['location']).toMatch(/^http:\/\/example\.com\/callback/);
+    });
+
+    it('should expose the query to the custom routes when the one of the request is read-only', async () => {
+      const customService = new OAuth2Service(service.issuer);
+      customService.addRoute('GET', '/custom', (req, res) => {
+        res.end(JSON.stringify(req.query));
+      });
+
+      const res = await request(withReadOnlyQuery(customService.requestHandler))
+        .get('/custom')
+        .query('foo=bar')
+        .expect(200);
+
+      expect(JSON.parse(res.text)).toEqual({ foo: 'bar' });
+    });
+
     it('should return 400 for a token request with malformed JSON body', async () => {
       const res = await request(service.requestHandler)
         .post('/token')
@@ -1325,12 +1413,61 @@ describe.each([
       assert400ProblemDetails(res, 'Malformed JSON payload');
     });
 
+    it.each([
+      '/jwks',
+      '/.well-known/openid-configuration',
+    ])('should answer a HEAD request with the headers of the GET response (%s)', async (path) => {
+      const getResponse = await request(service.requestHandler).get(path).expect(200);
+      const headResponse = await request(service.requestHandler).head(path).expect(200);
+
+      expect(headResponse.headers['content-type']).toBe(getResponse.headers['content-type']);
+      expect(headResponse.headers['content-length']).toBe(getResponse.headers['content-length']);
+      expect(headResponse.text).toBeUndefined();
+    });
+
+    it.each([
+      '/jwks',
+      '/.well-known/openid-configuration',
+      '/userinfo',
+      '/endsession',
+    ])('should answer a HEAD request on a server rejecting non standard body writes (%s)', async (path) => {
+      const server = createServer({ rejectNonStandardBodyWrites: true }, service.requestHandler);
+
+      const res = await request(server).head(path).expect(200);
+
+      expect(Number(res.headers['content-length'])).toBeGreaterThan(0);
+      expect(res.text).toBeUndefined();
+    });
+
     it('should return 400 when the authorize endpoint is called without redirect_uri', async () => {
       const res = await request(service.requestHandler)
         .get('/authorize')
         .query('response_type=code&scope=dummy_scope');
 
       assert400ProblemDetails(res, 'Invalid redirectUri type');
+    });
+
+    it.each([
+      'not-a-url',
+      '/relative/callback',
+      '',
+    ])('should return 400 when the authorize endpoint is called with a malformed redirect_uri (%s)', async (redirectUri) => {
+      const res = await request(service.requestHandler)
+        .get('/authorize')
+        .query({ response_type: 'code', redirect_uri: redirectUri });
+
+      assert400ProblemDetails(res, 'Invalid redirect_uri: expected an absolute URL');
+    });
+
+    it.each([
+      'not-a-url',
+      '/relative/callback',
+    ])('should return 400 when end_session_endpoint is called with a malformed post_logout_redirect_uri (%s)', async (redirectUri) => {
+      const res = await request(service.requestHandler)
+        .get('/endsession')
+        .query({ post_logout_redirect_uri: redirectUri });
+
+      assert400ProblemDetails(res, 'Invalid post_logout_redirect_uri: expected an absolute URL');
     });
 
 
@@ -1377,6 +1514,25 @@ describe.each([
       const decoded = await verifyTokenWithKey(service.issuer, resBody.id_token, 'test-rs256-key');
 
       expect(decoded.payload).toMatchObject({ aud: 'the-client' });
+    });
+
+    it.each([
+      ['a percent-encoded client id', 'https%3A%2F%2Fclient.example%2Fmeta.json', 'https://client.example/meta.json'],
+      ['a client id with an encoded space', 'my+client', 'my client'],
+      ['a client id which is not valid percent-encoding', '100%', '100%'],
+    ])('should produce an id_token with aud from Basic auth for %s', async (_description, sentClientId, expectedAud) => {
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from(`${sentClientId}:secret`).toString('base64')}`)
+        .send({
+          grant_type: 'password',
+          username: 'the-resource-owner',
+        })
+        .expect(200);
+
+      const resBody = res.body as { id_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, resBody.id_token, 'test-rs256-key');
+
+      expect(decoded.payload).toMatchObject({ aud: expectedAud });
     });
 
     it('should handle client_credentials grant with no scope', async () => {
@@ -1540,6 +1696,18 @@ describe.each([
         );
       });
 
+      it.each(['//', '//custom', '//api/custom'])('should throw an error when trying to add a route with a path starting with a double slash (%s)', (path) => {
+        expect(() => {
+          serv.addRoute('GET', path, (_req, res) => { res.end(''); });
+        }).toThrow(`Invalid path: '${path}'. Path should not start with a double forward slash ('//').`);
+      });
+
+      it.each(['/\\', '/\\custom', '/\\api/custom'])('should throw an error when trying to add a route with a path starting with a slash and a backslash (%s)', (path) => {
+        expect(() => {
+          serv.addRoute('GET', path, (_req, res) => { res.end(''); });
+        }).toThrow(`Invalid path: '${path}'. Path should not start with a forward slash followed by a backslash.`);
+      });
+
       it('should throw when colliding with a built-in route', () => {
         expect(() => {
           serv.addRoute('POST', '/token', (_req, res) => { res.end(''); });
@@ -1609,6 +1777,28 @@ function getCode(response: request.Response): string | null {
   const parsed = response as unknown as { header: { location: string } };
   const url = new URL(parsed.header.location);
   return url.searchParams.get('code');
+}
+
+// Reads and parses the form body upfront, as `express.urlencoded()` does.
+function withBodyParser(app: RequestListener): RequestListener {
+  return (req, res) => {
+    void text(req).then((rawBody) => {
+      const body = Object.fromEntries(new URLSearchParams(rawBody));
+      app(Object.assign(req, { body }), res);
+    });
+  };
+}
+
+// Exposes `req.query` through an inherited getter, as Express 5 does.
+function withReadOnlyQuery(app: RequestListener): RequestListener {
+  const prototype = Object.create(IncomingMessage.prototype, {
+    query: { get: () => ({ from: 'express' }) },
+  }) as object;
+
+  return (req, res) => {
+    Object.setPrototypeOf(req, prototype);
+    app(req, res);
+  };
 }
 
 function tokenRequest(app: RequestListener) {

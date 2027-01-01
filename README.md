@@ -15,6 +15,8 @@ The purpose of this package is to provide an easily configurable OAuth 2 server,
 - **Per-test customization via event hooks.** Use `server.service.once(Events.xxx, ...)` to alter token claims, simulate errors, or modify responses for a single test — without reconfiguring the server.
 - **TypeScript-first.** Full type definitions ship with the package. The entire codebase is written in strict TypeScript.
 
+**The library aims to be compliant in what it sends and permissive in what it accepts.** Clients and users do not need to be registered: any client ID, secret, username, or password is accepted. Malformed or unsupported requests are rejected.
+
 > ⚠️ **Warning:** This tool is _not_ intended to be used as an actual production grade OAuth 2 server. It lacks many features that would be required in a proper implementation.
 
 ## Requirements
@@ -287,6 +289,36 @@ import { Events } from 'oauth2-mock-server';
   });
   ```
 
+### Changing the authenticated user
+
+By default, the ID tokens and the `/userinfo` response describe a user whose `sub` is `johndoe`, even when the password grant is used with another `username`.
+To make the tokens and the `/userinfo` response all describe the same user, set `sub` in both hooks:
+
+```js
+const userGrants = ['authorization_code', 'password', 'refresh_token'];
+
+const setTokenSubject = (token, req) => {
+  // Leave the tokens which do not represent a user untouched
+  if (userGrants.includes(req.body.grant_type)) {
+    token.payload.sub = 'alice';
+  }
+};
+
+const setUserinfoSubject = (userInfoResponse) => {
+  userInfoResponse.body.sub = 'alice';
+};
+
+server.service.on(Events.BeforeTokenSigning, setTokenSubject);
+server.service.on(Events.BeforeUserinfo, setUserinfoSubject);
+
+// ...and once the test is over
+server.service.off(Events.BeforeTokenSigning, setTokenSubject);
+server.service.off(Events.BeforeUserinfo, setUserinfoSubject);
+```
+
+Use `on` rather than `once`: `Events.BeforeTokenSigning` is raised for the access token, then again for the ID token.
+Listeners also survive `server.stop()`, hence the calls to `off`.
+
 ## Endpoints
 
 ### Standard endpoints
@@ -391,7 +423,7 @@ server.service.on(
 
 ## Security
 
-Tokens issued by this server are signed with real cryptographic keys and can be verified by any standard JWT library. However, the server performs **no validation of incoming requests** — any client ID, secret, username, or password is accepted. This is intentional for testing purposes.
+Tokens issued by this server are signed with real cryptographic keys and can be verified by any standard JWT library. However, the server performs **no authentication of clients or users** — any client ID, secret, username, or password is accepted. This is intentional for testing purposes.
 
 **This library is not safe for production use.**
 

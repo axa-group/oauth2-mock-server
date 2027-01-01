@@ -2,7 +2,7 @@ import type { AddressInfo } from 'net';
 
 import { describe, expect, it } from 'vitest';
 
-import { assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest } from '../src/lib/assertions';
+import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest } from '../src/lib/assertions';
 
 
 describe('assertIsString', () => {
@@ -38,6 +38,26 @@ describe('assertIsStringOrUndefined', () => {
 
   it('does not throw on undefined', () => {
     expect(() => { assertIsStringOrUndefined(undefined, "will not throw"); }).not.toThrow();
+  });
+});
+
+describe('assertIsAbsoluteUrl', () => {
+  it.each([
+    '',
+    'not-a-url',
+    '/relative/callback',
+    '127.0.0.1:3000/callback',
+  ])('throws on wrong values (%s)', (input) => {
+    expect(() => { assertIsAbsoluteUrl(input, "boom"); }).toThrow("boom");
+  });
+
+  it.each([
+    'http://localhost:3000/callback',
+    'com.example.app:/callback',
+    // Known limit: 'localhost:' is a valid scheme
+    'localhost:3000/callback',
+  ])('does not throw on valid input (%s)', (input) => {
+    expect(() => { assertIsAbsoluteUrl(input, "boom"); }).not.toThrow();
   });
 });
 

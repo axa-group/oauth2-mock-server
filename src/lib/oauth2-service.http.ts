@@ -21,6 +21,7 @@ import { AssertionError } from 'node:assert';
 import { isPlainObject } from './is-plain-object';
 import { assertIsString } from './assertions';
 import type { AugmentedRequest, OAuth2Endpoints, RouteHandler } from './types';
+import { supportedHttpMethods } from './types';
 import type { ProblemDetails } from './types-internals';
 
 /**
@@ -143,16 +144,42 @@ function parseJsonBody(raw: string): Record<string, unknown> | unknown[] {
   });
 }
 
+function hasBody(req: IncomingMessage): boolean {
+  const contentLength = Number(req.headers['content-length'] ?? 0);
+  const isChunked = req.headers['transfer-encoding'] !== undefined;
+
+  return isChunked || contentLength > 0;
+}
+
+function getAlreadyParsedBody(req: IncomingMessage): AugmentedRequest['body'] {
+  const { body } = req as Partial<AugmentedRequest>;
+
+  if (body === undefined && hasBody(req)) {
+    throw new Error(
+      "The request body has already been read, but 'req.body' is not set. Mount a body parser, or let the server read the body.",
+    );
+  }
+
+  return body;
+}
+
 /**
  * Parses the body of an incoming HTTP request.
  * Supports `application/x-www-form-urlencoded` and `application/json` content types.
  * Returns `undefined` when the content type is absent or not recognised.
+ * When the body has already been read, by an Express body parser for instance,
+ * returns `req.body` instead, and throws if a body was sent but `req.body` is not set.
  * @param req The incoming HTTP request.
  * @returns The parsed body, or `undefined` if the content type is not supported.
  */
 export async function parseBody(
   req: IncomingMessage,
-): Promise<Record<string, unknown> | unknown[] | undefined> {
+): Promise<AugmentedRequest['body']> {
+  // An already read stream never emits 'end' again: waiting for it would hang.
+  if (req.readableEnded) {
+    return getAlreadyParsedBody(req);
+  }
+
   const contentType = req.headers['content-type'] ?? '';
   const rawBuffer = await readRawBody(req);
 
@@ -180,10 +207,44 @@ export function parseQuery(
   return urlSearchParamsToRecord(url.searchParams);
 }
 
-function applyCorsHeaders(res: ServerResponse): void {
+/**
+ * Sets `req.query` from the query string of the request URL.
+ * @param req The incoming HTTP request.
+ */
+export function assignQuery(req: AugmentedRequest): void {
+  // Express 5 exposes `req.query` through a getter, which makes a plain assignment throw.
+  Object.defineProperty(req, 'query', {
+    value: parseQuery(req),
+    configurable: true,
+    enumerable: true,
+    writable: true,
+  });
+}
+
+const corsAllowedMethods = [...supportedHttpMethods, 'OPTIONS'].join(', ');
+
+function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  if (req.method === 'OPTIONS') {
+    applyPreflightCorsHeaders(req, res);
+  }
+}
+
+// Browsers only read the allowed methods and headers from pre-flight responses.
+function applyPreflightCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+): void {
+  res.setHeader('Access-Control-Allow-Methods', corsAllowedMethods);
+  res.setHeader('Vary', 'Access-Control-Request-Headers');
+
+  const requestedHeaders = req.headers['access-control-request-headers'];
+  if (requestedHeaders !== undefined) {
+    res.setHeader('Access-Control-Allow-Headers', requestedHeaders);
+  }
 }
 
 function ensureHeadersNotSent(res: ServerResponse, cause?: unknown): void {
@@ -195,6 +256,27 @@ function ensureHeadersNotSent(res: ServerResponse, cause?: unknown): void {
   throw new Error('Invalid response state: response headers already sent', {
     cause,
   });
+}
+
+function sendContent(
+  res: ServerResponse,
+  content: string,
+  status: number,
+  contentType: string,
+): void {
+  ensureHeadersNotSent(res);
+
+  res.statusCode = status;
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Length', Buffer.byteLength(content));
+
+  // A response to a HEAD request has the headers of the GET one, but no body.
+  if (res.req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  res.end(content);
 }
 
 /**
@@ -210,13 +292,16 @@ export function sendJson(
   status = 200,
   contentType = 'application/json; charset=utf-8',
 ): void {
-  ensureHeadersNotSent(res);
+  sendContent(res, JSON.stringify(body), status, contentType);
+}
 
-  const content = JSON.stringify(body);
-  res.statusCode = status;
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Content-Length', Buffer.byteLength(content));
-  res.end(content);
+/**
+ * Sends a 200 plain text response.
+ * @param res The server response object.
+ * @param text The text to send.
+ */
+export function sendText(res: ServerResponse, text: string): void {
+  sendContent(res, text, 200, 'text/plain; charset=utf-8');
 }
 
 /**
@@ -281,6 +366,7 @@ export function errorHandler(err: unknown, res: ServerResponse): void {
  * Dispatches an incoming request to the matching route handler.
  * Applies CORS headers, invokes the `beforeRequestRouting` hook, handles OPTIONS pre-flight,
  * normalises the path, and returns 404 when no route matches.
+ * `HEAD` requests are routed to the matching `GET` handler.
  * Routing is skipped when the hook ends the response.
  * @param routes A map of `"METHOD:path"` keys to route handler functions.
  * @param req The incoming HTTP request.
@@ -293,7 +379,7 @@ export async function dispatch(
   res: ServerResponse,
   beforeRequestRouting: (req: IncomingMessage, res: ServerResponse) => void,
 ): Promise<void> {
-  applyCorsHeaders(res);
+  applyCorsHeaders(req, res);
 
   beforeRequestRouting(req, res);
 
@@ -308,10 +394,21 @@ export async function dispatch(
     return;
   }
 
+  // Joining a base URL ending with a slash to a path gives a path such as
+  // //tenant/token. The URL parser would mistake "tenant" for a host name, and the
+  // request would reach /token. The parser also handles backslashes like forward
+  // slashes.
+  if (req.url?.startsWith('//') || req.url?.startsWith('/\\')) {
+    sendEmpty(res, 404);
+    return;
+  }
+
   // Mimics Express default lenient routing behavior (trailing slashes are ignored)
   const pathname = normalizePath(req.url ?? '/');
 
-  const handler = routes.get(`${req.method}:${pathname}`);
+  // HEAD requests are answered by the GET handlers.
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  const handler = routes.get(`${method}:${pathname}`);
 
   if (handler === undefined) {
     sendEmpty(res, 404);

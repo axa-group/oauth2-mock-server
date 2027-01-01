@@ -28,11 +28,10 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { AssertionError } from 'node:assert';
 
-import { parse } from 'basic-auth';
-
 import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
 import { supportedAlgs } from './jwk-store.keys';
 import {
+  assertIsAbsoluteUrl,
   assertIsString,
   assertIsStringOrUndefined,
   assertIsValidTokenRequest,
@@ -58,16 +57,18 @@ import { supportedHttpMethods, Events } from './types';
 import { InternalEvents, supportedPkceAlgorithms } from './types-internals';
 import {
   assertEndpointsStartWithAForwardSlash,
+  assignQuery,
   dispatch,
   errorHandler,
   normalizePath,
   parseBody,
-  parseQuery,
   sendEmpty,
   sendJson,
   sendRedirect,
+  sendText,
   urlCombine,
 } from './oauth2-service.http';
+import { tryExtractClientIdFrom } from './oauth2-service.client-id';
 import {
   isValidPkceCodeVerifier,
   pkceVerifierMatchesChallenge,
@@ -151,7 +152,7 @@ export class OAuth2Service extends EventEmitter {
     expiresIn: number,
     scopesOrTransform: ScopesOrTransform | undefined,
   ): Promise<string> {
-    this.issuer.once(InternalEvents.BeforeSigning, (token: MutableToken) => {
+    const emitBeforeTokenSigning = (token: MutableToken): void => {
       /**
        * Before token signing event.
        * @event OAuth2Service#beforeTokenSigning
@@ -159,9 +160,16 @@ export class OAuth2Service extends EventEmitter {
        * @param {TokenRequestIncomingMessage} req The incoming HTTP request.
        */
       this.emit(Events.BeforeTokenSigning, token, req);
-    });
+    };
 
-    return await this.issuer.buildToken({ scopesOrTransform, expiresIn });
+    this.issuer.once(InternalEvents.BeforeSigning, emitBeforeTokenSigning);
+
+    try {
+      return await this.issuer.buildToken({ scopesOrTransform, expiresIn });
+    } finally {
+      // The listener is still there when the token could not be built.
+      this.issuer.off(InternalEvents.BeforeSigning, emitBeforeTokenSigning);
+    }
   }
 
   /**
@@ -182,7 +190,7 @@ export class OAuth2Service extends EventEmitter {
     // eslint-disable-next-line func-style
     const wrappedHandler: RouteHandler = async (req, res) => {
       req.body = await parseBody(req);
-      req.query = parseQuery(req);
+      assignQuery(req);
 
       await handler(req, res);
     };
@@ -202,6 +210,18 @@ export class OAuth2Service extends EventEmitter {
     if (!path.startsWith('/')) {
       throw new Error(
         `Invalid path: '${path}'. Path should start with a forward slash ('/').`,
+      );
+    }
+
+    if (path.startsWith('//')) {
+      throw new Error(
+        `Invalid path: '${path}'. Path should not start with a double forward slash ('//').`,
+      );
+    }
+
+    if (path.startsWith('/\\')) {
+      throw new Error(
+        `Invalid path: '${path}'. Path should not start with a forward slash followed by a backslash.`,
       );
     }
 
@@ -301,6 +321,7 @@ export class OAuth2Service extends EventEmitter {
         'client_credentials',
         'authorization_code',
         'password',
+        'refresh_token',
         jwtBearerGrantType,
       ],
       token_endpoint_auth_signing_alg_values_supported: ['RS256'],
@@ -371,8 +392,8 @@ export class OAuth2Service extends EventEmitter {
     reqBody: TokenRequest,
     tokenTtl: number,
   ): Promise<{ id_token: string; refresh_token: string }> {
-    const credentials = parse(req.headers.authorization ?? '');
-    const clientId = credentials ? credentials.name : reqBody.client_id;
+    const tokenRequest = req as unknown as TokenRequestIncomingMessage;
+    const clientId = tryExtractClientIdFrom(tokenRequest);
 
     const xfn: JwtTransform = (_header, payload) => {
       Object.assign(payload, { sub: 'johndoe', aud: clientId });
@@ -384,11 +405,7 @@ export class OAuth2Service extends EventEmitter {
     };
 
     return {
-      id_token: await this.buildToken(
-        req as unknown as TokenRequestIncomingMessage,
-        tokenTtl,
-        xfn,
-      ),
+      id_token: await this.buildToken(tokenRequest, tokenTtl, xfn),
       refresh_token: randomUUID(),
     };
   }
@@ -496,7 +513,7 @@ export class OAuth2Service extends EventEmitter {
   };
 
   private authorizeHandler: RouteHandler = (req, res) => {
-    req.query = parseQuery(req);
+    assignQuery(req);
 
     const code = randomUUID();
     const {
@@ -519,6 +536,10 @@ export class OAuth2Service extends EventEmitter {
       'Invalid code_challenge_method type',
     );
 
+    assertIsAbsoluteUrl(
+      redirectUri,
+      'Invalid redirect_uri: expected an absolute URL',
+    );
     const url = new URL(redirectUri);
 
     if (responseType === 'code') {
@@ -614,19 +635,21 @@ export class OAuth2Service extends EventEmitter {
   };
 
   private endSessionHandler: RouteHandler = (req, res) => {
-    req.query = parseQuery(req);
+    assignQuery(req);
 
     const uri = req.query['post_logout_redirect_uri'];
 
     assertIsStringOrUndefined(uri, 'Invalid post_logout_redirect_uri type');
 
     if (!uri) {
-      res.statusCode = 200;
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.end('Logout successful');
+      sendText(res, 'Logout successful');
       return;
     }
 
+    assertIsAbsoluteUrl(
+      uri,
+      'Invalid post_logout_redirect_uri: expected an absolute URL',
+    );
     const redirectUrl = new URL(uri);
 
     const state = req.query['state'];
