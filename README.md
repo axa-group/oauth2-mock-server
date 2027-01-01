@@ -125,6 +125,8 @@ The library provides a convenient way, through event emitters, to programmatical
 > ⚠️ **Warning:**
 > Event handlers are invoked synchronously and their return value is ignored. Do not use `async` handlers or defer work (e.g. with `await` or `setTimeout`): the server will not wait for them, so late changes are silently lost or fail once the response has been sent, and a rejected promise becomes an unhandled rejection.
 
+### Supported events
+
 The list of supported events is exported by the library for a guided usage.
 
 ```js
