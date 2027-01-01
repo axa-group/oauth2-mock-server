@@ -159,6 +159,35 @@ describe.each([
     expect(next.body).toEqual(original.body);
     expect(other.body).toEqual(original.body);
   });
+
+  it('keeps mutations of the client assertion algorithms local to the intercepted response', async () => {
+    const original = await request(service.requestHandler)
+      .get(configuration.discoveryPath)
+      .expect(200);
+
+    service.once(
+      'beforeWellKnownOpenIdConfiguration',
+      (response: MutableResponse) => {
+        const body = response.body as Record<string, unknown>;
+        const algorithms = body[
+          'token_endpoint_auth_signing_alg_values_supported'
+        ] as string[];
+        algorithms.length = 0;
+      },
+    );
+
+    const changed = await request(service.requestHandler)
+      .get(configuration.discoveryPath)
+      .expect(200);
+    expect(
+      changed.body.token_endpoint_auth_signing_alg_values_supported,
+    ).toEqual([]);
+
+    const next = await request(service.requestHandler)
+      .get(configuration.discoveryPath)
+      .expect(200);
+    expect(next.body).toEqual(original.body);
+  });
 });
 
 describe('OpenID configuration id_token_signing_alg_values_supported', () => {

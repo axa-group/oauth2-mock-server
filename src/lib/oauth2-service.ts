@@ -32,20 +32,21 @@ import { defaultTokenTtl, type OAuth2Issuer } from './oauth2-issuer';
 import { supportedAlgs } from './jwk-store.keys';
 import {
   assertIsAbsoluteUrl,
+  assertIsPlainObject,
   assertIsString,
   assertIsStringOrUndefined,
   assertIsValidTokenRequest,
+  OAuthError,
+  toOAuthErrorBody,
 } from './assertions';
 import type {
   AugmentedRequest,
-  CodeChallenge,
   JwtTransform,
   MutableRedirectUri,
   MutableResponse,
   MutableToken,
   OAuth2Endpoints,
   OAuth2EndpointsInput,
-  PKCEAlgorithm,
   ScopesOrTransform,
   StatusCodeMutableResponse,
   TokenRequest,
@@ -58,6 +59,7 @@ import { InternalEvents, supportedPkceAlgorithms } from './types-internals';
 import {
   assertEndpointsStartWithAForwardSlash,
   assignQuery,
+  disableCaching,
   dispatch,
   errorHandler,
   normalizePath,
@@ -69,14 +71,28 @@ import {
   urlCombine,
 } from './oauth2-service.http';
 import { tryExtractClientIdFrom } from './oauth2-service.client-id';
+import { IssuedCodes, type IssuedCode } from './oauth2-service.codes';
 import {
+  assertCodeVerifierMatches,
+  isSupportedPkceAlgorithm,
+  isValidPkceCodeChallenge,
   isValidPkceCodeVerifier,
-  pkceVerifierMatchesChallenge,
 } from './oauth2-service.pkce';
 import {
-  jwtBearerGrantType,
-  parseJwtBearerAssertionPayload,
-} from './oauth2-service.jwt-assertion';
+  buildAccessTokenClaims,
+  createIdJagTransform,
+  idJagGrantProfile,
+  idJagTokenType,
+  idJagTtl,
+  tokenExchangeGrantType,
+} from './oauth2-service.id-jag';
+import { jwtBearerGrantType } from './oauth2-service.jwt-assertion';
+
+interface ValidatedTokenRequest {
+  reqBody: TokenRequest;
+  scope: string | undefined;
+  transform: JwtTransform;
+}
 
 const grantsIssuingIdToken = new Set([
   'authorization_code',
@@ -86,6 +102,48 @@ const grantsIssuingIdToken = new Set([
 
 // OpenID Connect Discovery requires RS256 to always be advertised.
 const mandatoryIdTokenSigningAlgorithm = 'RS256';
+
+// Parameters sent without a value are treated as omitted (RFC 6749, section 3.2).
+function omitEmptyParameters(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const parameters = Object.entries(body).filter(([, value]) => value !== '');
+  return Object.fromEntries(parameters);
+}
+
+function assertNotRedeemed(issuedCode: IssuedCode): void {
+  if (issuedCode.isRedeemed) {
+    throw new OAuthError('invalid_grant', 'code already used');
+  }
+}
+
+// RFC 6749, section 5.2: a client which failed to authenticate through the
+// `Authorization` header is told which scheme to use.
+function sendTokenError(
+  req: IncomingMessage,
+  res: ServerResponse,
+  err: AssertionError,
+): void {
+  const body = toOAuthErrorBody(err);
+  const isUnauthorized =
+    body.error === 'invalid_client' && req.headers.authorization !== undefined;
+
+  if (isUnauthorized) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="oauth2-mock-server"');
+  }
+
+  disableCaching(res);
+  sendJson(res, body, isUnauthorized ? 401 : 400);
+}
+
+function setAuthorizeError(
+  redirectUri: URL,
+  error: string,
+  description: string,
+): void {
+  redirectUri.searchParams.set('error', error);
+  redirectUri.searchParams.set('error_description', description);
+}
 
 const DEFAULT_ENDPOINTS: OAuth2Endpoints = Object.freeze({
   wellKnownDocument: '/.well-known/openid-configuration',
@@ -111,8 +169,7 @@ export class OAuth2Service extends EventEmitter {
 
   #issuer: OAuth2Issuer;
   #requestHandler: RequestListener;
-  #nonce: Record<string, string>;
-  #codeChallenges: Map<string, CodeChallenge>;
+  #issuedCodes = new IssuedCodes();
   #endpoints: OAuth2Endpoints;
   #routes = new Map<string, RouteHandler>();
 
@@ -126,8 +183,6 @@ export class OAuth2Service extends EventEmitter {
     this.#endpoints = { ...DEFAULT_ENDPOINTS, ...endpoints };
     this.registerBuiltInRoutes();
     this.#requestHandler = this.buildRequestHandler();
-    this.#nonce = {};
-    this.#codeChallenges = new Map();
   }
 
   /**
@@ -250,7 +305,17 @@ export class OAuth2Service extends EventEmitter {
       this.authorizeHandler,
     );
     this.addRouteInternal(
+      'POST',
+      this.#endpoints.authorize,
+      this.authorizeHandler,
+    );
+    this.addRouteInternal(
       'GET',
+      this.#endpoints.userinfo,
+      this.userInfoHandler,
+    );
+    this.addRouteInternal(
+      'POST',
       this.#endpoints.userinfo,
       this.userInfoHandler,
     );
@@ -314,7 +379,12 @@ export class OAuth2Service extends EventEmitter {
       token_endpoint: urlCombine(issuer, this.#endpoints.token),
       authorization_endpoint: urlCombine(issuer, this.#endpoints.authorize),
       userinfo_endpoint: urlCombine(issuer, this.#endpoints.userinfo),
-      token_endpoint_auth_methods_supported: ['none'],
+      token_endpoint_auth_methods_supported: [
+        'client_secret_basic',
+        'client_secret_post',
+        'private_key_jwt',
+        'none',
+      ],
       jwks_uri: urlCombine(issuer, this.#endpoints.jwks),
       response_types_supported: ['code'],
       grant_types_supported: [
@@ -323,8 +393,11 @@ export class OAuth2Service extends EventEmitter {
         'password',
         'refresh_token',
         jwtBearerGrantType,
+        tokenExchangeGrantType,
       ],
-      token_endpoint_auth_signing_alg_values_supported: ['RS256'],
+      authorization_grant_profiles_supported: [idJagGrantProfile],
+      identity_chaining_requested_token_types_supported: [idJagTokenType],
+      token_endpoint_auth_signing_alg_values_supported: [...supportedAlgs],
       response_modes_supported: ['query'],
       id_token_signing_alg_values_supported: this.idTokenSigningAlgorithms(),
       revocation_endpoint: urlCombine(issuer, this.#endpoints.revoke),
@@ -364,27 +437,51 @@ export class OAuth2Service extends EventEmitter {
     sendJson(res, { keys: this.issuer.keys.toJSON() });
   };
 
-  private async assertValidPkce(code: string, verifier: string): Promise<void> {
-    const savedCodeChallenge = this.#codeChallenges.get(code);
-    if (savedCodeChallenge === undefined) {
-      throw new AssertionError({ message: 'code_challenge required' });
+  private async assertValidAuthorizationCode(
+    reqBody: TokenRequest,
+  ): Promise<void> {
+    if (reqBody.code === undefined) {
+      throw new OAuthError('invalid_request', 'code required');
     }
-    this.#codeChallenges.delete(code);
-    if (!isValidPkceCodeVerifier(verifier)) {
-      throw new AssertionError({
-        message:
-          "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1",
-      });
+
+    const { code_verifier: verifier } = reqBody;
+    assertIsStringOrUndefined(verifier, "Invalid 'code_verifier' type");
+
+    if (verifier !== undefined && !isValidPkceCodeVerifier(verifier)) {
+      throw new OAuthError(
+        'invalid_grant',
+        "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1",
+      );
     }
-    const doesVerifierMatchCodeChallenge = await pkceVerifierMatchesChallenge(
-      verifier,
-      savedCodeChallenge,
-    );
-    if (!doesVerifierMatchCodeChallenge) {
-      throw new AssertionError({
-        message: 'code_verifier provided does not match code_challenge',
-      });
+
+    const issuedCode = this.#issuedCodes.find(reqBody.code);
+
+    // A code which was not issued by this server is accepted: tests can make
+    // one up, and there is no authorization request to compare it with.
+    if (issuedCode === undefined) {
+      return;
     }
+
+    assertNotRedeemed(issuedCode);
+    await assertCodeVerifierMatches(verifier, issuedCode.codeChallenge);
+    // The code may have been redeemed by another request in the meantime.
+    assertNotRedeemed(issuedCode);
+
+    // Exception to the rule of accepting what can be answered correctly: PKCE
+    // codes have always been single-use. The other codes have not, and tests
+    // may rely on reusing them.
+    issuedCode.isRedeemed = issuedCode.codeChallenge !== undefined;
+  }
+
+  private findNonce(reqBody: TokenRequest): string | undefined {
+    if (
+      reqBody.grant_type !== 'authorization_code' ||
+      reqBody.code === undefined
+    ) {
+      return undefined;
+    }
+
+    return this.#issuedCodes.find(reqBody.code)?.nonce;
   }
 
   private async buildIdTokens(
@@ -397,10 +494,10 @@ export class OAuth2Service extends EventEmitter {
 
     const xfn: JwtTransform = (_header, payload) => {
       Object.assign(payload, { sub: 'johndoe', aud: clientId });
-      if (reqBody.code !== undefined && reqBody.code in this.#nonce) {
-        Object.assign(payload, { nonce: this.#nonce[reqBody.code] });
-        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-        delete this.#nonce[reqBody.code];
+
+      const nonce = this.findNonce(reqBody);
+      if (nonce !== undefined) {
+        Object.assign(payload, { nonce });
       }
     };
 
@@ -410,21 +507,26 @@ export class OAuth2Service extends EventEmitter {
     };
   }
 
-  private tokenHandler: RouteHandler = async (req, res) => {
-    const reqBody = await parseBody(req);
+  private async validateTokenRequest(
+    req: AugmentedRequest,
+  ): Promise<ValidatedTokenRequest> {
+    const parsedBody = await parseBody(req);
+    assertIsPlainObject(parsedBody, 'Invalid token request body');
+
+    const reqBody = omitEmptyParameters(parsedBody);
     assertIsValidTokenRequest(reqBody);
 
     req.body = reqBody;
 
-    const tokenTtl = defaultTokenTtl;
+    // Reject a malformed client id before an authorization code gets redeemed.
+    const clientId = tryExtractClientIdFrom(
+      req as unknown as TokenRequestIncomingMessage,
+    );
 
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Pragma', 'no-cache');
+    let transform: JwtTransform;
 
-    let xfn: ScopesOrTransform | undefined;
-
-    if ('code_verifier' in reqBody && 'code' in reqBody) {
-      await this.assertValidPkce(reqBody.code, reqBody.code_verifier);
+    if (reqBody.grant_type === 'authorization_code') {
+      await this.assertValidAuthorizationCode(reqBody);
     }
 
     let { scope } = reqBody;
@@ -432,12 +534,12 @@ export class OAuth2Service extends EventEmitter {
 
     switch (reqBody.grant_type) {
       case 'client_credentials':
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, { scope, aud });
         };
         break;
       case 'password':
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, {
             sub: reqBody.username,
             amr: ['pwd'],
@@ -448,34 +550,56 @@ export class OAuth2Service extends EventEmitter {
       case 'authorization_code':
       case 'refresh_token':
         scope = scope ?? 'dummy';
-        xfn = (_header, payload) => {
+        transform = (_header, payload) => {
           Object.assign(payload, { sub: 'johndoe', amr: ['pwd'], scope });
         };
         break;
       case jwtBearerGrantType: {
         assertIsString(reqBody.assertion, "Invalid 'assertion' type");
 
-        const assertionPayload = parseJwtBearerAssertionPayload(
-          reqBody.assertion,
-        );
-
-        xfn = (_header, payload) => {
-          Object.assign(payload, {
-            sub: assertionPayload.sub,
-            client_id: assertionPayload.sub,
-            scope,
-          });
+        const claims = buildAccessTokenClaims(reqBody.assertion, reqBody);
+        scope = claims.scope;
+        transform = (_header, payload) => {
+          Object.assign(payload, claims);
         };
         break;
       }
+      case tokenExchangeGrantType:
+        transform = createIdJagTransform(reqBody, clientId);
+        break;
       default:
-        throw new AssertionError({ message: 'Invalid grant type' });
+        throw new OAuthError('unsupported_grant_type', 'Invalid grant type');
     }
+
+    return { reqBody, scope, transform };
+  }
+
+  private tokenHandler: RouteHandler = async (req, res) => {
+    let tokenRequest: ValidatedTokenRequest;
+
+    // Only cover the validation: errors raised by the event hooks are not
+    // OAuth errors, and must not be presented as such to the client.
+    try {
+      tokenRequest = await this.validateTokenRequest(req);
+    } catch (err) {
+      if (res.headersSent || !(err instanceof AssertionError)) {
+        throw err;
+      }
+
+      sendTokenError(req, res, err);
+      return;
+    }
+
+    const { reqBody, scope, transform } = tokenRequest;
+    const isIdJagRequest = reqBody.grant_type === tokenExchangeGrantType;
+    const tokenTtl = isIdJagRequest ? idJagTtl : defaultTokenTtl;
+
+    disableCaching(res);
 
     const token = await this.buildToken(
       req as unknown as TokenRequestIncomingMessage,
       tokenTtl,
-      xfn,
+      transform,
     );
 
     const resBody: Record<string, unknown> = {
@@ -484,6 +608,12 @@ export class OAuth2Service extends EventEmitter {
       expires_in: tokenTtl,
       scope,
     };
+
+    if (isIdJagRequest) {
+      // RFC 8693, section 2.2.1: the issued token is not an access token.
+      resBody['issued_token_type'] = idJagTokenType;
+      resBody['token_type'] = 'N_A';
+    }
 
     if (grantsIssuingIdToken.has(reqBody.grant_type)) {
       const { id_token, refresh_token } = await this.buildIdTokens(
@@ -512,10 +642,30 @@ export class OAuth2Service extends EventEmitter {
     sendJson(res, tokenEndpointResponse.body, tokenEndpointResponse.statusCode);
   };
 
-  private authorizeHandler: RouteHandler = (req, res) => {
+  // OpenID Connect Core, section 3.1.2.1: parameters are sent in the query
+  // string of GET requests, and in the form body of POST ones.
+  private async parseAuthorizeParameters(
+    req: AugmentedRequest,
+  ): Promise<Record<string, unknown>> {
     assignQuery(req);
 
-    const code = randomUUID();
+    if (req.method !== 'POST') {
+      return req.query;
+    }
+
+    req.body = await parseBody(req);
+    assertIsPlainObject(req.body, 'Invalid authorize request body');
+    return req.body;
+  }
+
+  private issueCode(url: URL, issuedCode: IssuedCode): void {
+    const code = this.#issuedCodes.issue(issuedCode);
+    url.searchParams.set('code', code);
+  }
+
+  private authorizeHandler: RouteHandler = async (req, res) => {
+    const parameters = await this.parseAuthorizeParameters(req);
+
     const {
       nonce,
       scope,
@@ -524,7 +674,7 @@ export class OAuth2Service extends EventEmitter {
       state,
       code_challenge,
       code_challenge_method,
-    } = req.query;
+    } = parameters;
 
     assertIsString(redirectUri, 'Invalid redirectUri type');
     assertIsStringOrUndefined(nonce, 'Invalid nonce type');
@@ -542,38 +692,38 @@ export class OAuth2Service extends EventEmitter {
     );
     const url = new URL(redirectUri);
 
-    if (responseType === 'code') {
-      if (code_challenge) {
-        const codeChallengeMethod = code_challenge_method ?? 'plain';
-        assertIsString(
-          codeChallengeMethod,
-          "Invalid 'code_challenge_method' type",
-        );
-        if (
-          !supportedPkceAlgorithms.includes(
-            codeChallengeMethod as PKCEAlgorithm,
-          )
-        ) {
-          throw new AssertionError({
-            message: `Unsupported code_challenge method ${codeChallengeMethod}. The following code_challenge_method are supported: ${supportedPkceAlgorithms.join(
-              ', ',
-            )}`,
-          });
-        }
-        this.#codeChallenges.set(code, {
-          challenge: code_challenge,
-          method: codeChallengeMethod as PKCEAlgorithm,
-        });
-      }
-      if (nonce !== undefined) {
-        this.#nonce[code] = nonce;
-      }
-      url.searchParams.set('code', code);
-    } else {
-      url.searchParams.set('error', 'unsupported_response_type');
-      url.searchParams.set(
-        'error_description',
+    // An empty parameter is treated as omitted (RFC 6749, section 3.1).
+    const isMethodOmitted =
+      code_challenge_method === undefined || code_challenge_method === '';
+    const codeChallengeMethod = isMethodOmitted
+      ? 'plain'
+      : code_challenge_method;
+
+    if (responseType !== 'code') {
+      setAuthorizeError(
+        url,
+        'unsupported_response_type',
         'The authorization server does not support obtaining an access token using this response_type.',
+      );
+    } else if (!code_challenge) {
+      this.issueCode(url, { nonce });
+    } else if (!isValidPkceCodeChallenge(code_challenge)) {
+      setAuthorizeError(
+        url,
+        'invalid_request',
+        'Invalid code_challenge. Expected 43 to 128 characters among A-Z, a-z, 0-9, -, ., _ and ~',
+      );
+    } else if (isSupportedPkceAlgorithm(codeChallengeMethod)) {
+      const codeChallenge = {
+        challenge: code_challenge,
+        method: codeChallengeMethod,
+      };
+      this.issueCode(url, { nonce, codeChallenge });
+    } else {
+      setAuthorizeError(
+        url,
+        'invalid_request',
+        `Unsupported code_challenge_method. Supported values: ${supportedPkceAlgorithms.join(', ')}`,
       );
     }
 
@@ -600,7 +750,7 @@ export class OAuth2Service extends EventEmitter {
     // for the sake of security.
     //
     // This is *not* a real oAuth2 server. This is *not* to be run in production.
-    sendRedirect(res, url.href);
+    sendRedirect(res, authorizeRedirectUri.url.href);
   };
 
   private userInfoHandler: RouteHandler = (req, res) => {

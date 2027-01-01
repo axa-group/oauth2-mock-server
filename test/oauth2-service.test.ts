@@ -1,21 +1,25 @@
-import { createServer, IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
+import { createServer, IncomingMessage, ServerResponse, type RequestListener } from 'node:http';
+import { Socket } from 'node:net';
 import { text } from 'node:stream/consumers';
 import qs from 'node:querystring';
-import { AssertionError } from 'node:assert';
+import assert, { AssertionError } from 'node:assert';
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
+import { generateKeyPair, SignJWT } from 'jose';
 
 import { isPlainObject } from '../src/lib/is-plain-object';
-import { OAuth2Issuer, OAuth2Service } from '../src';
-import type { AugmentedRequest, HttpMethod, MutableRedirectUri } from '../src';
+import { Events, tryExtractClientIdFrom, OAuth2Issuer, OAuth2Service } from '../src';
+import type { AugmentedRequest, HttpMethod, MutableRedirectUri, MutableResponse, MutableToken, TokenRequestIncomingMessage } from '../src';
 import {
   createPKCECodeChallenge,
   createPKCEVerifier,
 } from '../src/lib/oauth2-service.pkce';
 
 import * as testKeys from './keys';
-import { assert400ProblemDetails, createJwtAssertion, verifyTokenWithKey } from './lib/test_helpers';
+import { assert400OAuthError, assert400ProblemDetails, createJwtAssertion, createMockRequest, verifyTokenWithKey } from './lib/test_helpers';
+
+const signedClientAssertion = await signClientAssertion('the-client');
 
 describe('OAuth2Service endpoint validation', () => {
   it('should accept undefined endpoints', () => {
@@ -31,6 +35,15 @@ describe('OAuth2Service endpoint validation', () => {
       jwks: 'invalid-jwks'
     })).toThrow(
       'All endpoint paths must start with a forward slash. Invalid endpoints: "token": "invalid-token", "jwks": "invalid-jwks"'
+    );
+  });
+
+  it.each([
+    [{ authorize: '/oauth', token: '/oauth' }, 'POST /oauth'],
+    [{ userinfo: '/me', introspect: '/me' }, 'POST /me'],
+  ])('should reject endpoints answering POST requests on the same path (%j)', (endpoints, route) => {
+    expect(() => new OAuth2Service(new OAuth2Issuer(), endpoints)).toThrow(
+      `Route already exists: '${route}'`
     );
   });
 
@@ -160,7 +173,7 @@ describe.each([
         token_endpoint: `${endpointsPrefix}/token`,
         authorization_endpoint: `${endpointsPrefix}/authorize`,
         userinfo_endpoint: `${endpointsPrefix}/userinfo`,
-        token_endpoint_auth_methods_supported: ['none'],
+        token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'private_key_jwt', 'none'],
         jwks_uri: `${endpointsPrefix}/jwks`,
         response_types_supported: ['code'],
         grant_types_supported: [
@@ -169,8 +182,26 @@ describe.each([
           'password',
           'refresh_token',
           'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          'urn:ietf:params:oauth:grant-type:token-exchange',
         ],
-        token_endpoint_auth_signing_alg_values_supported: ['RS256'],
+        authorization_grant_profiles_supported: ['urn:ietf:params:oauth:grant-profile:id-jag'],
+        identity_chaining_requested_token_types_supported: ['urn:ietf:params:oauth:token-type:id-jag'],
+        token_endpoint_auth_signing_alg_values_supported: [
+          'RS256',
+          'RS384',
+          'RS512',
+          'PS256',
+          'PS384',
+          'PS512',
+          'ES256',
+          'ES384',
+          'ES512',
+          'EdDSA',
+          'Ed25519',
+          'ML-DSA-44',
+          'ML-DSA-65',
+          'ML-DSA-87',
+        ],
         response_modes_supported: ['query'],
         id_token_signing_alg_values_supported: ['RS256'],
         revocation_endpoint: `${endpointsPrefix}/revoke`,
@@ -181,6 +212,39 @@ describe.each([
       });
 
       expect(JSON.stringify(res.body)).not.toMatch(/(?<!https:|http:)\/\//);
+    });
+
+    it.each([
+      ['client_secret_basic', { authorization: `Basic ${Buffer.from('the-client:secret').toString('base64')}` }, {}],
+      ['client_secret_post', {}, { client_id: 'the-client', client_secret: 'secret' }],
+      [
+        'private_key_jwt',
+        {},
+        {
+          client_assertion_type: 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+          client_assertion: signedClientAssertion,
+        },
+      ],
+      ['none', {}, { client_id: 'the-client' }],
+    ])('should accept the advertised client authentication method "%s"', async (_method, headers, credentials) => {
+      const res = await tokenRequest(service.requestHandler)
+        .set(headers)
+        .send({ grant_type: 'authorization_code', code: 'made-up', ...credentials })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(payload.aud).toBe('the-client');
+    });
+
+    it('should issue an ID token without audience when the client assertion is unreadable', async () => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code: 'made-up', client_assertion: 'garbage' })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(payload.aud).toBeUndefined();
     });
 
     it('trailing slashes are silently ignored', async () => {
@@ -540,7 +604,7 @@ describe.each([
           grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         });
 
-      assert400ProblemDetails(res, "Invalid 'assertion' type");
+      assert400OAuthError(res, 'invalid_request', "Invalid 'assertion' type");
     });
 
     it('should reject a jwt-bearer grant with an invalid assertion format', async () => {
@@ -550,8 +614,9 @@ describe.each([
           assertion: 'not-a-jwt',
         });
 
-      assert400ProblemDetails(
+      assert400OAuthError(
         res,
+        'invalid_grant',
         "Invalid 'assertion' format: expected at least header.payload",
       );
     });
@@ -565,7 +630,7 @@ describe.each([
           assertion,
         });
 
-      assert400ProblemDetails(res, "Invalid 'assertion' payload: malformed JSON");
+      assert400OAuthError(res, 'invalid_grant', "Invalid 'assertion' payload: malformed JSON");
     });
 
     it('should reject a jwt-bearer grant with no sub claim in assertion payload', async () => {
@@ -577,8 +642,9 @@ describe.each([
           assertion,
         });
 
-      assert400ProblemDetails(
+      assert400OAuthError(
         res,
+        'invalid_grant',
         "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
       );
     });
@@ -651,7 +717,7 @@ describe.each([
       });
     });
 
-    it('should expose a token endpoint that forgets nonce used', async () => {
+    it('should expose a token endpoint that accepts the same made-up code twice', async () => {
       await request(service.requestHandler)
         .get('/authorize')
         .query('response_type=code&redirect_uri=http://example.com/callback&scope=dummy_scope&state=state123&client_id=abcecedf&nonce=21ba8e4a-26af-4538-b98a-bccf031f6754');
@@ -740,6 +806,51 @@ describe.each([
       });
     });
 
+    it('should read the parameters of a POST authorize request from its form body', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .post('/authorize')
+        .type('form')
+        .send({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          state: 'state123',
+          nonce: 'nonce123',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        })
+        .redirects(0)
+        .expect(302);
+
+      expect(resAuth).toMatchObject({
+        headers: {
+          location: expect.stringMatching(/^http:\/\/example\.com\/callback\?code=[^&]+&state=state123$/)
+        }
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .send({
+          grant_type: 'authorization_code',
+          code: getCode(resAuth),
+          code_verifier: verifier,
+        })
+        .expect(200);
+
+      const { id_token } = res.body as { id_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+      expect(decoded.payload).toMatchObject({ nonce: 'nonce123' });
+    });
+
+    it('should return 400 when a POST authorize request has no form body', async () => {
+      const res = await request(service.requestHandler)
+        .post('/authorize')
+        .query('response_type=code&redirect_uri=http://example.com/callback')
+        .redirects(0);
+
+      assert400ProblemDetails(res, 'Invalid authorize request body');
+    });
+
     it('should be able to manipulate url and query params when redirecting within authorize endpoint', async () => {
       service.once('beforeAuthorizeRedirect', (authorizeRedirectUri: MutableRedirectUri, req) => {
         expect(req).toBeInstanceOf(IncomingMessage);
@@ -767,6 +878,23 @@ describe.each([
       });
     });
 
+    it.each([
+      ['/authorize', 'beforeAuthorizeRedirect', 'response_type=code&redirect_uri=http://example.com/callback'],
+      ['/endsession', 'beforePostLogoutRedirect', 'post_logout_redirect_uri=http://example.com/callback'],
+    ])('should redirect to the url replaced by a hook (%s)', async (path, event, query) => {
+      service.once(event, (redirectUri: MutableRedirectUri) => {
+        redirectUri.url = new URL('https://replaced.example/cb?foo=bar');
+      });
+
+      const res = await request(service.requestHandler)
+        .get(path)
+        .query(query)
+        .redirects(0)
+        .expect(302);
+
+      expect(res.headers['location']).toBe('https://replaced.example/cb?foo=bar');
+    });
+
     it('should redirect to callback url with an error and keeping state when calling authorize endpoint with an invalid response type', async () => {
       const res = await request(service.requestHandler)
         .get('/authorize')
@@ -787,7 +915,7 @@ describe.each([
           grant_type: 'INVALID_GRANT_TYPE',
         });
 
-      assert400ProblemDetails(res, 'Invalid grant type');
+      assert400OAuthError(res, 'unsupported_grant_type', 'Invalid grant type');
     });
 
     it('should be able to transform the token endpoint response', async () => {
@@ -877,6 +1005,14 @@ describe.each([
       expect(res.body).toMatchObject({
         sub: 'johndoe',
       });
+    });
+
+    it('should expose the userinfo endpoint to POST requests', async () => {
+      const res = await request(service.requestHandler)
+        .post('/userinfo')
+        .expect(200);
+
+      expect(res.body).toEqual({ sub: 'johndoe' });
     });
 
     it('should allow customizing the userinfo response through a beforeUserinfo event', async () => {
@@ -1180,6 +1316,29 @@ describe.each([
     });
 
     describe('PKCE', () => {
+      async function authorize(parameters: object): Promise<string | null> {
+        const res = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            ...parameters,
+          })
+          .expect(302);
+
+        return getCode(res);
+      }
+
+      function redeem(parameters: object) {
+        return tokenRequest(service.requestHandler)
+          .send({ grant_type: 'authorization_code', ...parameters });
+      }
+
+      async function redeemStatus(parameters: object): Promise<number> {
+        const res = await redeem(parameters);
+        return res.status;
+      }
+
       it('should grant access in normal PKCE flow with SHA-256 code_verifier', async () => {
         const verifier = createPKCEVerifier();
 
@@ -1250,7 +1409,7 @@ describe.each([
           code_verifier: verifier,
         });
 
-        assert400ProblemDetails(res, 'code_verifier provided does not match code_challenge');
+        assert400OAuthError(res, 'invalid_grant', 'code_verifier provided does not match code_challenge');
       });
 
       it('should revoke on invalid code_verifier', async () => {
@@ -1275,8 +1434,9 @@ describe.each([
           code_verifier: 'invalid',
         });
 
-        assert400ProblemDetails(
+        assert400OAuthError(
           res,
+          'invalid_grant',
           "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
       });
 
@@ -1298,7 +1458,7 @@ describe.each([
           code_verifier: createPKCEVerifier(),
         });
 
-        assert400ProblemDetails(res, 'code_challenge required');
+        assert400OAuthError(res, 'invalid_grant', 'code_challenge required');
       });
 
       it('should revoke on unsupported code_challende_method', async () => {
@@ -1313,9 +1473,142 @@ describe.each([
           .get('/authorize')
           .query(searchParams.toString());
 
-        assert400ProblemDetails(
-          resAuth,
-          "Unsupported code_challenge method invalid. The following code_challenge_method are supported: plain, S256");
+        expect(resAuth.status).toBe(302);
+        const location = new URL(resAuth.headers['location']!);
+        expect(location.searchParams.get('error')).toBe('invalid_request');
+        expect(location.searchParams.get('error_description')).toBe('Unsupported code_challenge_method. Supported values: plain, S256');
+        expect(location.searchParams.has('code')).toBe(false);
+      });
+
+      it.each([
+        ['with', { state: 'state123' }, 'state123'],
+        ['without', {}, null],
+      ])('should redirect with an error on an unsupported code_challenge_method, %s a state', async (_case, parameters, expectedState) => {
+        const resAuth = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            code_challenge: await createPKCECodeChallenge(),
+            code_challenge_method: 'invalid',
+            ...parameters,
+          })
+          .expect(302);
+
+        const { searchParams } = new URL(resAuth.headers['location']!);
+        expect(searchParams.get('error')).toBe('invalid_request');
+        expect(searchParams.get('state')).toBe(expectedState);
+        expect(searchParams.has('code')).toBe(false);
+      });
+
+      it.each([
+        ['S256'],
+        ['plain'],
+      ])('should redirect with an error on an invalid code_challenge (%s)', async (method) => {
+        const resAuth = await request(service.requestHandler)
+          .get('/authorize')
+          .query({
+            response_type: 'code',
+            redirect_uri: 'http://example.com/callback',
+            state: 'state123',
+            code_challenge: 'too-short',
+            code_challenge_method: method,
+          })
+          .expect(302);
+
+        const { searchParams } = new URL(resAuth.headers['location']!);
+        expect(Object.fromEntries(searchParams)).toEqual({
+          error: 'invalid_request',
+          error_description: 'Invalid code_challenge. Expected 43 to 128 characters among A-Z, a-z, 0-9, -, ., _ and ~',
+          state: 'state123',
+        });
+      });
+
+      it('should ignore an unsupported code_challenge_method sent without a code_challenge', async () => {
+        const code = await authorize({ code_challenge_method: 'invalid' });
+
+        expect(await redeemStatus({ code })).toBe(200);
+      });
+
+      it('should default to plain when the code_challenge_method is empty', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier, code_challenge_method: '' });
+
+        expect(await redeemStatus({ code, code_verifier: verifier })).toBe(200);
+      });
+
+      it('should accept a code_verifier sent with a code it did not issue', async () => {
+        expect(await redeemStatus({ code: 'made-up', code_verifier: createPKCEVerifier() })).toBe(200);
+      });
+
+      it('should accept the right code_verifier after a wrong one', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier });
+
+        expect(await redeemStatus({ code, code_verifier: createPKCEVerifier() })).toBe(400);
+        expect(await redeemStatus({ code, code_verifier: verifier })).toBe(200);
+      });
+
+      it('should reject a matching code_verifier whose format is invalid', async () => {
+        const code = await authorize({
+          code_challenge: await createPKCECodeChallenge('short', 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+        assert400OAuthError(await redeem({ code, code_verifier: 'short' }), 'invalid_grant', "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
+      });
+
+      it('should reject a code_verifier whose format is invalid, even with a code it did not issue', async () => {
+        assert400OAuthError(await redeem({ code: 'made-up', code_verifier: 'short' }), 'invalid_grant', "Invalid 'code_verifier'. The verifier does not conform with the RFC7636 spec. Ref: https://datatracker.ietf.org/doc/html/rfc7636#section-4.1");
+      });
+
+      it('should redeem a PKCE code only once when it is sent several times at once', async () => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+        const attempts = Array.from({ length: 10 }, () => redeemStatus({ code, code_verifier: verifier }));
+        const statuses = await Promise.all(attempts);
+
+        expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+        expect(statuses.filter((status) => status === 400)).toHaveLength(9);
+      });
+
+      it.each([
+        ['an array', (verifier: string) => [verifier]],
+        ['a number', () => 1],
+      ])('should reject a code_verifier which is %s', async (_case, codeVerifierFrom) => {
+        const verifier = createPKCEVerifier();
+        const code = await authorize({ code_challenge: verifier });
+
+        const res = await tokenRequest(service.requestHandler)
+          .type('json')
+          .send({ grant_type: 'authorization_code', code, code_verifier: codeVerifierFrom(verifier) });
+
+        assert400OAuthError(res, 'invalid_request', "Invalid 'code_verifier' type");
+      });
+
+      it.each([
+        ['client_credentials', null],
+        ['password', null],
+        ['refresh_token', ['repeated', 'value']],
+      ])('should ignore a code_verifier which is not a string for another grant type (%s)', async (grantType, codeVerifier) => {
+        const res = await tokenRequest(service.requestHandler)
+          .type('json')
+          .send({ grant_type: grantType, code_verifier: codeVerifier });
+
+        expect(res.status).toBe(200);
+      });
+
+      it('should keep the nonce of a code redeemed twice without PKCE', async () => {
+        const code = await authorize({ nonce: 'nonce123' });
+
+        for (let use = 0; use < 2; use++) {
+          const res = await redeem({ code }).expect(200);
+          expect(await nonceOf(service, res)).toBe('nonce123');
+        }
       });
 
       it('should default to plain code_challenge_method if not provided', async () => {
@@ -1348,7 +1641,7 @@ describe.each([
         .type('text/plain')
         .send('grant_type=client_credentials');
 
-      assert400ProblemDetails(res, 'Invalid token request body');
+      assert400OAuthError(res, 'invalid_request', 'Invalid token request body');
     });
 
     it('should accept a token request whose body has already been parsed', async () => {
@@ -1410,7 +1703,239 @@ describe.each([
         .set('Content-Type', 'application/json')
         .send('{bad json}');
 
-      assert400ProblemDetails(res, 'Malformed JSON payload');
+      assert400OAuthError(res, 'invalid_request', 'Malformed JSON payload');
+    });
+
+    it('should reject a PKCE code redeemed twice', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+        code_verifier: verifier,
+      };
+
+      await tokenRequest(service.requestHandler).send(body).expect(200);
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, 'invalid_grant', 'code already used');
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code: '' }],
+    ])('should reject a code_verifier sent with a %s code', async (_case, parameters) => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code_verifier: createPKCEVerifier(), ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code required');
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code: '' }],
+    ])('should reject an authorization_code request with a %s code and no code_verifier', async (_case, parameters) => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code required');
+    });
+
+    it('should ignore a code_verifier sent with another grant type', async () => {
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'refresh_token', code_verifier: createPKCEVerifier() });
+
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      ['missing', {}],
+      ['empty', { code_verifier: '' }],
+    ])('should reject a PKCE code redeemed with a %s code_verifier, without consuming it', async (_case, parameters) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+      };
+
+      const res = await tokenRequest(service.requestHandler).send({ ...body, ...parameters });
+
+      assert400OAuthError(res, 'invalid_request', 'code_verifier required');
+
+      await tokenRequest(service.requestHandler)
+        .send({ ...body, code_verifier: verifier })
+        .expect(200);
+    });
+
+    it.each([
+      ['a successful', (verifier: string) => verifier, 200, 'invalid_grant', 'code already used'],
+      ['a mismatching', () => createPKCEVerifier(), 400, 'invalid_request', 'code_verifier required'],
+      ['an invalid', () => 'invalid', 400, 'invalid_request', 'code_verifier required'],
+    ])('should reject a PKCE code redeemed without its code_verifier after %s attempt', async (_case, firstVerifierFrom, firstStatus, error, description) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+      };
+
+      const firstRes = await tokenRequest(service.requestHandler)
+        .send({ ...body, code_verifier: firstVerifierFrom(verifier) });
+      expect(firstRes.status).toBe(firstStatus);
+
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, error, description);
+    });
+
+    it.each([
+      'client_credentials',
+      'password',
+      'refresh_token',
+    ])('should ignore a PKCE code sent with another grant type (%s)', async (grantType) => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const code = getCode(resAuth);
+      async function statusOf(parameters: object): Promise<number> {
+        const res = await tokenRequest(service.requestHandler).send({ code, ...parameters });
+        return res.status;
+      }
+
+      // Pending code: ignored, and not consumed
+      expect(await statusOf({ grant_type: grantType })).toBe(200);
+      expect(await statusOf({ grant_type: grantType, code_verifier: verifier })).toBe(200);
+      expect(await statusOf({ grant_type: 'authorization_code', code_verifier: verifier })).toBe(200);
+
+      // Redeemed code
+      expect(await statusOf({ grant_type: grantType })).toBe(200);
+      expect(await statusOf({ grant_type: grantType, code_verifier: verifier })).toBe(200);
+    });
+
+    it.each([
+      'password',
+      'refresh_token',
+    ])('should keep the nonce of a code sent with another grant type (%s)', async (grantType) => {
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          nonce: 'nonce123',
+        });
+
+      const code = getCode(resAuth);
+      async function idTokenPayloadOf(grant_type: string) {
+        const res = await tokenRequest(service.requestHandler).send({ grant_type, code }).expect(200);
+        const { id_token } = res.body as { id_token: string };
+        const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+        return payload;
+      }
+
+      expect(await idTokenPayloadOf(grantType)).not.toHaveProperty('nonce');
+      expect(await idTokenPayloadOf('authorization_code')).toHaveProperty('nonce', 'nonce123');
+    });
+
+    it.each([
+      ['grant_type', { grant_type: '' }],
+      ['assertion', { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: '' }],
+    ])('should treat an empty %s as omitted', async (name, body) => {
+      const res = await tokenRequest(service.requestHandler).send(body);
+
+      assert400OAuthError(res, 'invalid_request', `Invalid '${name}' type`);
+    });
+
+    it('should not expose the empty token request parameters to the hooks', async () => {
+      let bodySeenByHook: unknown;
+
+      service.once(Events.BeforeResponse, (_tokenEndpointResponse: MutableResponse, req: TokenRequestIncomingMessage) => {
+        bodySeenByHook = req.body;
+      });
+
+      await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'authorization_code', code: 'abc', code_verifier: '' })
+        .expect(200);
+
+      expect(bodySeenByHook).toStrictEqual({ grant_type: 'authorization_code', code: 'abc' });
+    });
+
+    it.each([
+      Events.BeforeTokenSigning,
+      Events.BeforeResponse,
+    ])('should not present a failed assertion of a %s hook as an OAuth error', async (event) => {
+      service.once(event, () => {
+        assert.fail('hook failure');
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .send({ grant_type: 'client_credentials' });
+
+      assert400ProblemDetails(res, 'hook failure');
+    });
+
+    it('should return 500 when the token request validation fails unexpectedly', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const parsingSpy = vi.spyOn(URLSearchParams.prototype, Symbol.iterator).mockImplementationOnce(() => {
+        throw new Error('unexpected failure');
+      });
+
+      const res = await request(service.requestHandler)
+        .post('/token')
+        .type('form')
+        .send('grant_type=client_credentials');
+
+      expect(res.status).toBe(500);
+      expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+      expect(errorSpy).toHaveBeenCalledOnce();
+
+      parsingSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('should let the original token error through when the response headers were already sent', async () => {
+      const { tokenHandler } = service as unknown as { tokenHandler: (req: IncomingMessage, res: ServerResponse) => Promise<void> };
+      const res = new ServerResponse(new IncomingMessage(new Socket()));
+      res.flushHeaders();
+
+      const req = createMockRequest({ body: '{}', contentType: 'application/json' });
+
+      await expect(tokenHandler(req, res)).rejects.toThrow("Invalid 'grant_type' type");
     });
 
     it.each([
@@ -1519,7 +2044,6 @@ describe.each([
     it.each([
       ['a percent-encoded client id', 'https%3A%2F%2Fclient.example%2Fmeta.json', 'https://client.example/meta.json'],
       ['a client id with an encoded space', 'my+client', 'my client'],
-      ['a client id which is not valid percent-encoding', '100%', '100%'],
     ])('should produce an id_token with aud from Basic auth for %s', async (_description, sentClientId, expectedAud) => {
       const res = await tokenRequest(service.requestHandler)
         .set('authorization', `Basic ${Buffer.from(`${sentClientId}:secret`).toString('base64')}`)
@@ -1533,6 +2057,77 @@ describe.each([
       const decoded = await verifyTokenWithKey(service.issuer, resBody.id_token, 'test-rs256-key');
 
       expect(decoded.payload).toMatchObject({ aud: expectedAud });
+    });
+
+    it.each([
+      ['client_credentials', {}],
+      ['password', { username: 'the-resource-owner' }],
+      ['refresh_token', { refresh_token: 'made-up' }],
+      ['authorization_code', { code: 'made-up' }],
+      ['urn:ietf:params:oauth:grant-type:jwt-bearer', { assertion: createJwtAssertion({ sub: 'the-subject' }) }],
+      ['urn:ietf:params:oauth:grant-type:token-exchange', {}],
+    ])('should reject a client id which is not form-encoded in the Basic header (%s)', async (grant_type, parameters) => {
+      const beforeTokenSigning = vi.fn();
+      service.once(Events.BeforeTokenSigning, beforeTokenSigning);
+
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('100%:secret').toString('base64')}`)
+        .send({ grant_type, ...parameters });
+
+      service.off(Events.BeforeTokenSigning, beforeTokenSigning);
+
+      assert400OAuthError(res, 'invalid_request', "Invalid client id in the 'Authorization' header: expected to be form-encoded");
+      expect(beforeTokenSigning).not.toHaveBeenCalled();
+    });
+
+    it('should not redeem the code of a request rejected for its client id', async () => {
+      const verifier = createPKCEVerifier();
+
+      const resAuth = await request(service.requestHandler)
+        .get('/authorize')
+        .query({
+          response_type: 'code',
+          redirect_uri: 'http://example.com/callback',
+          code_challenge: await createPKCECodeChallenge(verifier, 'S256'),
+          code_challenge_method: 'S256',
+        });
+
+      const body = {
+        grant_type: 'authorization_code',
+        code: getCode(resAuth),
+        code_verifier: verifier,
+      };
+
+      const rejected = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('100%:secret').toString('base64')}`)
+        .send(body);
+      const accepted = await tokenRequest(service.requestHandler).send(body);
+
+      expect(rejected.statusCode).toBe(400);
+      expect(accepted.statusCode).toBe(200);
+    });
+
+    it('should let the BeforeTokenSigning handlers retrieve the client id', async () => {
+      service.once(Events.BeforeTokenSigning, (token: MutableToken, req: TokenRequestIncomingMessage) => {
+        token.payload['client_id'] = tryExtractClientIdFrom(req);
+      });
+
+      const res = await tokenRequest(service.requestHandler)
+        .set('authorization', `Basic ${Buffer.from('my%2Dclient:secret').toString('base64')}`)
+        .send({ grant_type: 'client_credentials' })
+        .expect(200);
+
+      const resBody = res.body as { access_token: string };
+      const decoded = await verifyTokenWithKey(service.issuer, resBody.access_token, 'test-rs256-key');
+
+      expect(decoded.payload).toMatchObject({ client_id: 'my-client' });
+    });
+
+    it('should reject a token request with a repeated client_id', async () => {
+      const res = await tokenRequest(service.requestHandler)
+        .send('grant_type=client_credentials&client_id=first&client_id=second');
+
+      assert400OAuthError(res, 'invalid_request', "Invalid 'client_id' type");
     });
 
     it('should handle client_credentials grant with no scope', async () => {
@@ -1799,6 +2394,27 @@ function withReadOnlyQuery(app: RequestListener): RequestListener {
     Object.setPrototypeOf(req, prototype);
     app(req, res);
   };
+}
+
+async function nonceOf(service: OAuth2Service, response: request.Response): Promise<unknown> {
+  const { id_token } = response.body as { id_token: string };
+  const { payload } = await verifyTokenWithKey(service.issuer, id_token, 'test-rs256-key');
+  return payload['nonce'];
+}
+
+// The server does not know the key: it accepts the assertion without verifying
+// its signature.
+async function signClientAssertion(clientId: string): Promise<string> {
+  const { privateKey } = await generateKeyPair('RS256');
+
+  return new SignJWT({ jti: 'some-id' })
+    .setProtectedHeader({ alg: 'RS256' })
+    .setIssuer(clientId)
+    .setSubject(clientId)
+    .setAudience('https://issuer.example.com')
+    .setIssuedAt()
+    .setExpirationTime('5m')
+    .sign(privateKey);
 }
 
 function tokenRequest(app: RequestListener) {

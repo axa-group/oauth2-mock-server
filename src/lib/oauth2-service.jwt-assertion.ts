@@ -16,15 +16,53 @@
 /** @module lib/oauth2-service.jwt-assertion */
 
 import { Buffer } from 'node:buffer';
-import { AssertionError } from 'node:assert';
 
-import { assertIsPlainObject, assertIsString } from './assertions';
+import { assertIsRequestString, OAuthError } from './assertions';
+import { isPlainObject } from './is-plain-object';
 
 export const jwtBearerGrantType = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
 
 export interface JwtBearerAssertionPayload {
   sub: string;
   [key: string]: unknown;
+}
+
+function parseJwtSegment(segment: string): unknown {
+  const json = Buffer.from(segment, 'base64url').toString('utf8');
+  return JSON.parse(json) as unknown;
+}
+
+function tryDecodeJwtSegment(
+  segment: string | undefined,
+): Record<string, unknown> | undefined {
+  try {
+    const decoded = parseJwtSegment(segment ?? '');
+    return isPlainObject(decoded) ? decoded : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Attempts at decoding the header of a JWT.
+ * @param token The JWT.
+ * @returns The decoded header object, or `undefined` when it cannot be read.
+ */
+export function tryDecodeJwtHeader(
+  token: string,
+): Record<string, unknown> | undefined {
+  return tryDecodeJwtSegment(token.split('.').at(0));
+}
+
+/**
+ * Attempts at decoding the payload part of a JWT, without verifying its signature.
+ * @param token The JWT.
+ * @returns The decoded payload object, or `undefined` when it cannot be read.
+ */
+export function tryDecodeJwtPayload(
+  token: string,
+): Record<string, unknown> | undefined {
+  return tryDecodeJwtSegment(token.split('.').at(1));
 }
 
 /**
@@ -40,31 +78,32 @@ export function parseJwtBearerAssertionPayload(
   const encodedPayload = assertion.split('.').at(1);
 
   if (encodedPayload === undefined) {
-    throw new AssertionError({
-      message: "Invalid 'assertion' format: expected at least header.payload",
-    });
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' format: expected at least header.payload",
+    );
   }
-
-  const decodedPayload = Buffer.from(encodedPayload, 'base64url').toString(
-    'utf8',
-  );
 
   let payload: unknown;
   try {
-    payload = JSON.parse(decodedPayload) as unknown;
+    payload = parseJwtSegment(encodedPayload);
   } catch {
-    throw new AssertionError({
-      message: "Invalid 'assertion' payload: malformed JSON",
-    });
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' payload: malformed JSON",
+    );
   }
 
-  assertIsPlainObject(
-    payload,
-    "Invalid 'assertion' payload: expected an object",
-  );
+  if (!isPlainObject(payload)) {
+    throw new OAuthError(
+      'invalid_grant',
+      "Invalid 'assertion' payload: expected an object",
+    );
+  }
 
-  assertIsString(
+  assertIsRequestString(
     payload['sub'],
+    'invalid_grant',
     "Invalid 'assertion' payload: 'sub' claim is expected to be a string",
   );
 

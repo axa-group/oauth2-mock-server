@@ -54,7 +54,7 @@ const buildOptions: TokenBuildOptions = {
 };
 
 const oauth2Options: OAuth2Options = {
-  shouldIssuerUrlBeSuffixedWithATralingSlash: false,
+  shouldIssuerUrlBeSuffixedWithATrailingSlash: false,
 };
 
 const endpoints: OAuth2Endpoints = {

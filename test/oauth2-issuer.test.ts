@@ -12,41 +12,41 @@ describe('OAuth 2 issuer', () => {
   describe('URL handling', () => {
     it.each([
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: undefined,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: undefined,
         value: 'https://issuer.example.com',
         expected: 'https://issuer.example.com'
       },
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: false,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: false,
         value: 'https://issuer.example.com',
         expected: 'https://issuer.example.com'
       },
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: true,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: true,
         value: 'https://issuer.example.com',
         expected: 'https://issuer.example.com/'
       },
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: undefined,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: undefined,
         value: 'https://issuer.example.com/',
         expected: 'https://issuer.example.com/'
       },
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: false,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: false,
         value: 'https://issuer.example.com/',
         expected: 'https://issuer.example.com'
       },
       {
-        shouldIssuerUrlBeSuffixedWithATralingSlash: true,
+        shouldIssuerUrlBeSuffixedWithATrailingSlash: true,
         value: 'https://issuer.example.com/',
         expected: 'https://issuer.example.com/'
       },
-    ])('$value / $shouldIssuerUrlBeSuffixedWithATralingSlash => $expected', ({
-      shouldIssuerUrlBeSuffixedWithATralingSlash,
+    ])('$value / $shouldIssuerUrlBeSuffixedWithATrailingSlash => $expected', ({
+      shouldIssuerUrlBeSuffixedWithATrailingSlash,
       value,
       expected
     }) => {
-      const issuer = new OAuth2Issuer(shouldIssuerUrlBeSuffixedWithATralingSlash);
+      const issuer = new OAuth2Issuer(shouldIssuerUrlBeSuffixedWithATrailingSlash);
       issuer.url = value;
       expect(issuer.url).toBe(expected);
     });

@@ -183,7 +183,7 @@ async function saveJWK(keys: JWK[]): Promise<void> {
 
 async function startServer(opts: Options): Promise<OAuth2Server> {
   const server = new OAuth2Server(opts.key, opts.cert, {
-    shouldIssuerUrlBeSuffixedWithATralingSlash: opts.issuerUrlTrailingSlash,
+    shouldIssuerUrlBeSuffixedWithATrailingSlash: opts.issuerUrlTrailingSlash,
   });
 
   await Promise.all(

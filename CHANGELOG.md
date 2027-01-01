@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [10.0.0](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.1...v10.0.0) — 2027-01-01
+
+### Added
+
+- `tryExtractClientIdFrom()` returns the client ID of a token request, for use in the `BeforeTokenSigning` and `BeforeResponse` event handlers
+- The token endpoint now issues ID-JAGs through the token exchange grant (experimental)
+- The authorization and userinfo endpoints now also accept `POST` requests, as required by [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)
+
+### Changed
+
+- Requests rejected by the token endpoint are now reported in the format defined by [RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2) (`{ "error": "...", "error_description": "..." }`, as `application/json`)
+- Empty parameters of token requests are now treated as omitted, and are no longer exposed to the event handlers through `req.body`
+- The token endpoint now rejects an `authorization_code` request without a `code`
+- The token endpoint now rejects a client ID which is not form-encoded properly in the `Authorization` header
+- `POST` requests on the authorization and userinfo paths are now handled by the server: adding such a route through `addRoute()`, or giving the same path to the token, revoke or introspect endpoint, now throws
+- The token endpoint now rejects a code issued with a PKCE `code_challenge` when the `code_verifier` is missing
+- The authorization endpoint now reports an unsupported `code_challenge_method` or an invalid `code_challenge` through the redirect URI
+- A code can now be redeemed after a wrong `code_verifier`
+- The token endpoint now accepts a `code_verifier` sent with a code it did not issue
+- The OpenID discovery document now lists `client_secret_basic`, `client_secret_post` and `private_key_jwt` in `token_endpoint_auth_methods_supported`: clients may send their `client_id` in the `Authorization` header
+- The OpenID discovery document now lists every supported algorithm in `token_endpoint_auth_signing_alg_values_supported`
+- The JWT Bearer grant now recognises ID-JAGs, and issues access tokens with their `client_id`, `scope` and `resource` (experimental)
+- Replacing `url` in a `BeforeAuthorizeRedirect` handler is now honoured: copy its query parameters to keep `code` and `state`
+- The `shouldIssuerUrlBeSuffixedWithATralingSlash` option is now named `shouldIssuerUrlBeSuffixedWithATrailingSlash`, and the former name throws
+
+### Fixed
+
+- ID tokens now have an `aud` when the client only identifies itself with a `client_assertion`
+- Token requests whose `client_id` is not a string are now answered with a 400
+- The token endpoint now ignores `code` and `code_verifier` for grants other than `authorization_code`
+- An empty `code_challenge_method` is now treated as omitted
+- A `code_verifier` that is not a string is now rejected
+- ID tokens now keep their `nonce` when a code issued without PKCE is redeemed again
+- The server now only remembers the latest 10,000 authorization codes, instead of keeping the unredeemed ones forever
+
 ## [9.5.1](https://github.com/axa-group/oauth2-mock-server/compare/v9.5.0...v9.5.1) — 2027-01-01
 
 ### Changed

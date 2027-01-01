@@ -1,9 +1,38 @@
+import { AssertionError } from 'node:assert';
 import type { AddressInfo } from 'net';
 
 import { describe, expect, it } from 'vitest';
 
-import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest } from '../src/lib/assertions';
+import { assertIsAbsoluteUrl, assertIsAddressInfo, assertIsJwtWithKid, assertIsPlainObject, assertIsRequestString, assertIsString, assertIsStringOrUndefined, assertIsValidTokenRequest, OAuthError, toOAuthErrorBody } from '../src/lib/assertions';
 
+
+describe('assertIsRequestString', () => {
+  it.each(['value', ''])('accepts a string (%j)', (input) => {
+    expect(() => { assertIsRequestString(input, 'invalid_grant', 'boom'); }).not.toThrow();
+  });
+
+  it.each([undefined, null, 1, ['value'], {}])('rejects %j with the given OAuth error', (input) => {
+    expect(() => { assertIsRequestString(input, 'invalid_grant', 'boom'); }).toThrow(
+      expect.objectContaining({ error: 'invalid_grant', message: 'boom' }),
+    );
+  });
+});
+
+describe('toOAuthErrorBody', () => {
+  it('exposes the code of an OAuthError', () => {
+    expect(toOAuthErrorBody(new OAuthError('invalid_grant', 'boom'))).toStrictEqual({
+      error: 'invalid_grant',
+      error_description: 'boom',
+    });
+  });
+
+  it('defaults to invalid_request for any other AssertionError', () => {
+    expect(toOAuthErrorBody(new AssertionError({ message: 'boom' }))).toStrictEqual({
+      error: 'invalid_request',
+      error_description: 'boom',
+    });
+  });
+});
 
 describe('assertIsString', () => {
   it.each([
@@ -113,6 +142,8 @@ describe('assertIsValidTokenRequest', () => {
     { grant_type: "g", scope: "1", code: "c", aud: 1 },
     { grant_type: "g", scope: "1", code: "c", aud: [1] },
     { grant_type: "g", assertion: 1 },
+    { grant_type: "g", client_id: 1 },
+    { grant_type: "g", client_id: ["a", "b"] },
   ])('throws on wrong values (%s)', (input) => {
     expect(() => { assertIsValidTokenRequest(input); }).toThrow();
   });
@@ -125,6 +156,7 @@ describe('assertIsValidTokenRequest', () => {
     { grant_type: "g", scope: "s", code: "c", aud: "a" },
     { grant_type: "g", scope: "s", code: "c", aud: ["a", "b"] },
     { grant_type: "g", assertion: "header.payload.signature" },
+    { grant_type: "g", client_id: "c" },
   ])('does not throw on valid input (%s)', (input) => {
     expect(() => { assertIsValidTokenRequest(input); }).not.toThrow();
   });

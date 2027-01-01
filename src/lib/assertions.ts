@@ -26,12 +26,42 @@ import { isPlainObject } from './is-plain-object';
 import type { TokenRequest } from './types';
 import type { JWKWithKid } from './types-internals';
 
+/** Rejection of a client request, carrying an OAuth 2 error code. */
+export class OAuthError extends AssertionError {
+  readonly error: string;
+
+  constructor(error: string, description: string) {
+    super({ message: description });
+    this.error = error;
+  }
+}
+
+export function toOAuthErrorBody(err: AssertionError): {
+  error: string;
+  error_description: string;
+} {
+  return {
+    error: err instanceof OAuthError ? err.error : 'invalid_request',
+    error_description: err.message,
+  };
+}
+
 export function assertIsString(
   input: unknown,
   errorMessage: string,
 ): asserts input is string {
   if (typeof input !== 'string') {
     throw new AssertionError({ message: errorMessage });
+  }
+}
+
+export function assertIsRequestString(
+  input: unknown,
+  error: string,
+  description: string,
+): asserts input is string {
+  if (typeof input !== 'string') {
+    throw new OAuthError(error, description);
   }
 }
 
@@ -87,6 +117,10 @@ export function assertIsValidTokenRequest(
 
   if ('scope' in body) {
     assertIsString(body['scope'], "Invalid 'scope' type");
+  }
+
+  if ('client_id' in body) {
+    assertIsString(body['client_id'], "Invalid 'client_id' type");
   }
 
   if ('code' in body) {

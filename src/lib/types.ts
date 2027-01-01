@@ -7,11 +7,17 @@ export interface TokenRequest {
   scope?: string;
   grant_type: string;
   username?: unknown;
-  client_id?: unknown;
+  client_id?: string;
+  client_assertion?: unknown;
   code?: string;
   aud?: string[] | string;
   code_verifier?: string;
   assertion?: string;
+  resource?: unknown;
+  audience?: unknown;
+  requested_token_type?: unknown;
+  subject_token?: unknown;
+  subject_token_type?: unknown;
 }
 
 export interface TokenRequestIncomingMessage extends IncomingMessage {
@@ -112,7 +118,7 @@ export enum Events {
   BeforeResponse = 'beforeResponse',
 
   /**
-   * Raised by the `GET /userinfo` endpoint before the response is sent.
+   * Raised by the `GET, POST /userinfo` endpoint before the response is sent.
    * Allows mutating the response body and status code — e.g. adding extra
    * claims or simulating an authorization error.
    *
@@ -130,8 +136,8 @@ export enum Events {
   BeforeRevoke = 'beforeRevoke',
 
   /**
-   * Raised by the `GET /authorize` endpoint before the authorization code
-   * redirect is performed.
+   * Raised by the `GET, POST /authorize` endpoint before the authorization
+   * code redirect is performed.
    * Allows mutating the redirect URL and its query parameters — e.g. injecting
    * extra parameters into the callback URI.
    *
@@ -196,7 +202,7 @@ export type OAuth2EndpointsInput = Partial<OAuth2Endpoints>;
 
 export interface OAuth2Options {
   endpoints?: OAuth2EndpointsInput;
-  shouldIssuerUrlBeSuffixedWithATralingSlash?: boolean;
+  shouldIssuerUrlBeSuffixedWithATrailingSlash?: boolean;
 }
 
 export type PKCEAlgorithm = (typeof supportedPkceAlgorithms)[number];

@@ -280,6 +280,15 @@ function sendContent(
 }
 
 /**
+ * Forbids caching of the response, as required for token endpoint responses.
+ * @param res The server response object.
+ */
+export function disableCaching(res: ServerResponse): void {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+}
+
+/**
  * Sends a JSON response.
  * @param res The server response object.
  * @param body The value to serialise as JSON.

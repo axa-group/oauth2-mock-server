@@ -192,13 +192,11 @@ import { Events } from 'oauth2-mock-server';
   ```
 
   ```js
-  import { parse } from 'basic-auth';
+  import { tryExtractClientIdFrom } from 'oauth2-mock-server';
 
   // Add the client ID to a token
   server.service.once(Events.BeforeTokenSigning, (token, req) => {
-    const credentials = parse(req.headers.authorization ?? '');
-    const clientId = credentials ? credentials.name : req.body.client_id;
-    token.payload.client_id = clientId;
+    token.payload.client_id = tryExtractClientIdFrom(req);
   });
   ```
 
@@ -216,6 +214,12 @@ import { Events } from 'oauth2-mock-server';
     tokenEndpointResponse.statusCode = 400;
   });
   ```
+
+  This event is not raised when the token endpoint rejects the request (because
+  of an unsupported grant type or a mismatching PKCE verifier, for instance).
+  Such requests are answered with a `400` status code and a standard OAuth 2
+  error body, such as
+  `{ "error": "unsupported_grant_type", "error_description": "Invalid grant type" }`.
 
 - **Events.BeforeUserinfo**
 
@@ -259,6 +263,19 @@ import { Events } from 'oauth2-mock-server';
   );
   ```
 
+  `url` can also be replaced altogether. As it already carries the `code` and
+  `state` parameters, copy its query to the new one:
+
+  ```js
+  server.service.once(
+    Events.BeforeAuthorizeRedirect,
+    (authorizeRedirectUri, req) => {
+      const { search } = authorizeRedirectUri.url;
+      authorizeRedirectUri.url = new URL(`https://example.com/cb${search}`);
+    },
+  );
+  ```
+
 - **Events.BeforePostLogoutRedirect**
 
   Typed signature: `(postLogoutRedirectUri: MutableRedirectUri, req: IncomingMessage) => void`
@@ -297,7 +314,12 @@ By default, the ID tokens and the `/userinfo` response describe a user whose `su
 To make the tokens and the `/userinfo` response all describe the same user, set `sub` in both hooks:
 
 ```js
-const userGrants = ['authorization_code', 'password', 'refresh_token'];
+const userGrants = [
+  'authorization_code',
+  'password',
+  'refresh_token',
+  'urn:ietf:params:oauth:grant-type:token-exchange',
+];
 
 const setTokenSubject = (token, req) => {
   // Leave the tokens which do not represent a user untouched
@@ -321,6 +343,111 @@ server.service.off(Events.BeforeUserinfo, setUserinfoSubject);
 Use `on` rather than `once`: `Events.BeforeTokenSigning` is raised for the access token, then again for the ID token.
 Listeners also survive `server.stop()`, hence the calls to `off`.
 
+### Testing cross-application access (ID-JAG)
+
+> **Experimental.** The [specification](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/) is still a draft: this feature may change in a minor version.
+
+With an Identity Assertion JWT Authorization Grant (ID-JAG), an application exchanges the ID token of its user for a grant, then redeems this grant at the authorization server of another application.
+
+The server can play both roles. Start one instance for each:
+
+```js
+const idp = new OAuth2Server();
+const resourceServer = new OAuth2Server();
+
+for (const server of [idp, resourceServer]) {
+  await server.issuer.keys.generate('RS256');
+  await server.start(0, 'localhost');
+}
+```
+
+Then configure the application under test:
+
+| Setting                                  | Value                                         |
+| ---------------------------------------- | --------------------------------------------- |
+| Identity provider                        | `idp.issuer.url`                              |
+| Other authorization server, and audience | `resourceServer.issuer.url`, exactly as it is |
+| Client ID                                | Any value, but the same one for both servers  |
+| Client secret                            | Any value                                     |
+
+From the command line, start two processes on different ports, with `-p`. The client under test may require HTTPS: use `-c` and `-k` to provide a certificate. Event hooks are not available there, so the examples below require the library.
+
+The server accepts any audience, although a real one would reject a wrong value. Check it in the test:
+
+```js
+let idJag;
+idp.service.on(Events.BeforeTokenSigning, (token) => {
+  if (token.header.typ === 'oauth-id-jag+jwt') {
+    idJag = token.payload;
+  }
+});
+
+// ...run the application under test, then
+expect(idJag.aud).toBe(resourceServer.issuer.url);
+```
+
+Or make the other server refuse it, as a real one would:
+
+```js
+import { decodeJwt } from 'jose';
+
+const jwtBearer = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+
+resourceServer.service.on(
+  Events.BeforeResponse,
+  (tokenEndpointResponse, req) => {
+    if (req.body.grant_type !== jwtBearer) {
+      return;
+    }
+
+    const { aud } = decodeJwt(req.body.assertion);
+    if (aud !== resourceServer.issuer.url) {
+      tokenEndpointResponse.body = { error: 'invalid_grant' };
+      tokenEndpointResponse.statusCode = 400;
+    }
+  },
+);
+```
+
+To simulate a refusal, filter on the grant type. Otherwise, the refusal may apply to the login, which uses the same endpoint:
+
+```js
+const tokenExchange = 'urn:ietf:params:oauth:grant-type:token-exchange';
+
+const refuse = (tokenEndpointResponse, req) => {
+  if (req.body.grant_type === tokenExchange) {
+    tokenEndpointResponse.body = { error: 'access_denied' };
+    tokenEndpointResponse.statusCode = 400;
+  }
+};
+
+idp.service.on(Events.BeforeResponse, refuse);
+// ...and once the test is over
+idp.service.off(Events.BeforeResponse, refuse);
+```
+
+To test an authorization server of your own, make it trust `idp.issuer.url`, and sign any ID-JAG for it, even an invalid one:
+
+```js
+const signedIdJag = await idp.issuer.buildToken({
+  expiresIn: -60, // already expired
+  scopesOrTransform: (header, payload) => {
+    header.typ = 'oauth-id-jag+jwt';
+    Object.assign(payload, {
+      jti: crypto.randomUUID(),
+      sub: 'johndoe',
+      aud: 'https://your-server.example',
+      client_id: 'my-client',
+      scope: 'chat.read',
+    });
+  },
+});
+```
+
+Without the `typ` header, an assertion is handled as a regular JWT Bearer one: the access token gets the `sub` as its `client_id`.
+
+Rich authorization requests (`authorization_details`), actor tokens (`actor_token`) and DPoP or mTLS key binding (`cnf`) are not supported: they are ignored, without an error.
+
 ## Endpoints
 
 ### Standard endpoints
@@ -330,8 +457,8 @@ Listeners also survive `server.stop()`, hence the calls to `off`.
 | `GET  /.well-known/openid-configuration` | Returns the [OpenID Provider Configuration Information](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfig) for the server.                                                            |
 | `GET  /jwks`                             | Returns the JSON Web Key Set (JWKS) of all the keys configured in the server.                                                                                                                                 |
 | `POST /token`                            | Issues access tokens.                                                                                                                                                                                         |
-| `GET  /authorize`                        | Simulates user authentication. Automatically redirects to the callback endpoint. Supports only the `code` response type.                                                                                      |
-| `GET  /userinfo`                         | Provides extra userinfo claims.                                                                                                                                                                               |
+| `GET, POST /authorize`                   | Simulates user authentication. Automatically redirects to the callback endpoint. Supports only the `code` response type.                                                                                      |
+| `GET, POST /userinfo`                    | Provides extra userinfo claims.                                                                                                                                                                               |
 | `POST /revoke`                           | Simulates token revocation. Always returns 200 per [RFC 7009](https://tools.ietf.org/html/rfc7009#section-2.2).                                                                                               |
 | `GET  /endsession`                       | Simulates the end session endpoint. When `post_logout_redirect_uri` is provided, redirects to it (appending `state` if supplied). When absent or empty, returns a `200` success response without redirecting. |
 | `POST /introspect`                       | Simulates the [token introspection endpoint](https://www.oauth.com/oauth2-servers/token-introspection-endpoint/).                                                                                             |
@@ -373,7 +500,8 @@ oAuth2Service.addRoute('POST', '/api/v2/clients', (req, res) => {
 - Resource Owner Password Credentials grant
 - Authorization Code grant, with Proof Key for Code Exchange (PKCE) support
 - Refresh token grant
-- JWT Bearer token grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`)
+- JWT Bearer token grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`), including the [ID-JAG](https://datatracker.ietf.org/doc/draft-ietf-oauth-identity-assertion-authz-grant/) profile (experimental)
+- Token exchange grant (`urn:ietf:params:oauth:grant-type:token-exchange`), only to [issue ID-JAGs](#testing-cross-application-access-id-jag) (experimental)
 
 ### Supported JWK formats
 

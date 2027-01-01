@@ -21,11 +21,13 @@ This file contains instructions for AI coding agents working in this repository.
 | `src/lib/oauth2-issuer.ts`                | `OAuth2Issuer` — holds the issuer URL + key store; signs JWTs with `jose` (`SignJWT`)                                                                                                                        |
 | `src/lib/oauth2-service.ts`               | `OAuth2Service` — HTTP request handler; owns all OAuth2/OIDC endpoint logic; composes `OAuth2Issuer`                                                                                                         |
 | `src/lib/oauth2-service.http.ts`          | HTTP plumbing for `OAuth2Service`: body/query-param parsing, route matching — not exported publicly                                                                                                          |
-| `src/lib/oauth2-service.client-id.ts`     | Client ID retrieval: `tryExtractClientIdFrom` — reads and decodes the client ID of a token request; not exported publicly                                                                                    |
-| `src/lib/oauth2-service.pkce.ts`          | PKCE utilities: `isValidPkceCodeVerifier`, `createPKCEVerifier`, `createPKCECodeChallenge` — not exported publicly                                                                                           |
-| `src/lib/oauth2-service.jwt-assertion.ts` | JWT Bearer assertion parsing: `parseJwtBearerAssertionPayload` — decodes the payload segment without verifying the signature; not exported publicly                                                          |
+| `src/lib/oauth2-service.client-id.ts`     | Client ID retrieval: `tryExtractClientIdFrom` — reads and decodes the client ID of a token request; exported via barrel                                                                                      |
+| `src/lib/oauth2-service.codes.ts`         | `IssuedCodes` — remembers the latest authorization codes issued by the server, with their nonce and PKCE challenge; not exported publicly                                                                    |
+| `src/lib/oauth2-service.pkce.ts`          | PKCE utilities: `isValidPkceCodeVerifier`, `isValidPkceCodeChallenge`, `isSupportedPkceAlgorithm`, `createPKCEVerifier`, `createPKCECodeChallenge`, `assertCodeVerifierMatches` — not exported publicly      |
+| `src/lib/oauth2-service.jwt-assertion.ts` | JWT Bearer assertion parsing: `parseJwtBearerAssertionPayload`, `tryDecodeJwtHeader`, `tryDecodeJwtPayload` — decode a segment without verifying the signature; not exported publicly                        |
+| `src/lib/oauth2-service.id-jag.ts`        | ID-JAG support: `isIdJag`, `buildAccessTokenClaims` (redeem), `createIdJagTransform` (issue), `parseResources` — not exported publicly                                                                       |
 | `src/lib/oauth2-server.ts`                | `OAuth2Server` — convenience façade; combines `HttpServer` + `OAuth2Service` + `OAuth2Issuer`                                                                                                                |
-| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAbsoluteUrl`, `assertIsAddressInfo`, `assertIsPlainObject` — not exported publicly                                       |
+| `src/lib/assertions.ts`                   | Internal assertion helpers: `assertIsString`, `assertIsStringOrUndefined`, `assertIsAbsoluteUrl`, `assertIsAddressInfo`, `assertIsPlainObject`, `OAuthError`, `toOAuthErrorBody` — not exported publicly     |
 | `src/lib/types.ts`                        | Public types and interfaces (exported via barrel)                                                                                                                                                            |
 | `src/lib/types-internals.ts`              | Internal types (`JWKWithKid`, `AugmentedRequest`, `RouteHandler`, `InternalEvents`, `supportedPkceAlgorithms`) — **not** re-exported                                                                         |
 
@@ -132,8 +134,9 @@ Tests are the **behavioural contract** of this library and are more critical tha
 ### Conventions
 
 - Test files live in `test/` and mirror the `src/lib/` path (e.g., `src/lib/foo.ts` → `test/foo.test.ts`).
+- `test/openid-client/` checks that a real client, `openid-client`, accepts what the server sends. It complements the unit tests, and does not replace them: only add a test there when the client brings its own checks.
 - Reuse shared utilities — do not reinvent them:
-  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
+  - `test/lib/test_helpers.ts`: `verifyTokenWithKey`, `createMockRequest`, `assert400ProblemDetails`, `assert400OAuthError` (`/token` rejections), `isMlDsaSupportedByRuntime`, `mlDsaUnsupportedError`
   - `test/lib/cli-fake-runner.ts`: `exec(args)` — runs `cli()` with captured stdout/stderr; use in CLI tests
   - `test/keys/index.ts`: `getParsedKey(filename)` loader for the JSON key fixture files in the same directory (`test-rs256-key.json`, `test-es256-key.json`, `test-eddsa-key.json`, `test-ed25519-key.json`, `test-mldsa65-key.json`)
 - **Runtime-dependent algorithms (ML-DSA).** Node.js 22 WebCrypto lacks ML-DSA; Node.js 24+ supports it, and CI runs the suite on both. Compute `const isMlDsaSupported = await isMlDsaSupportedByRuntime();` at the top of the test file. Gate the supported path with `describe.runIf(isMlDsaSupported)` and assert the rejection under `describe.skipIf(isMlDsaSupported)`. Keep runtime detection out of `src/`.
