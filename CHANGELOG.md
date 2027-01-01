@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+### Changed
+
+- Update dependencies
+
 ### Fixed
 
 - CORS pre-flight responses now allow every HTTP method supported by `addRoute()` and any requested header

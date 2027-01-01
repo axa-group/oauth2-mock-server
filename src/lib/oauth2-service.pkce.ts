@@ -63,7 +63,7 @@ export async function createPKCECodeChallenge(
       break;
     }
     default:
-      throw new Error(`Unsupported PKCE method ("${algorithm as string}")`);
+      throw new Error(`Unsupported PKCE method ("${String(algorithm)}")`);
   }
   return challenge;
 }
